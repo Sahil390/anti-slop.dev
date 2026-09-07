@@ -7,6 +7,7 @@ import {
   WorkerOutboundMessage,
   SlopIssue,
 } from '@anti-slop/shared';
+import { parseDocument } from '../parser';
 
 if (!parentPort) {
   throw new Error('anti-slop worker must be spawned via Node.js worker_threads');
@@ -32,14 +33,17 @@ parentPort.on('message', async (message: WorkerInboundMessage) => {
     try {
       for (const file of files) {
         try {
-          // Verify file accessibility and read file content
-          // (In Stage 2/3, this content is passed directly to the Oxc/SWC/PostCSS AST parsers)
-          await fs.promises.readFile(file.absolutePath, 'utf-8');
+          const content = await fs.promises.readFile(file.absolutePath, 'utf-8');
+
+          // Stage 2: Parse source code into AST document
+          const parsed = parseDocument(content, file);
           processedFiles++;
+
+          // (In Stage 3, parsed AST documents are passed to deterministic rule visitors)
         } catch (err: any) {
           errors.push({
             file: file.relativePath,
-            message: err?.message || 'Failed to read file',
+            message: err?.message || 'Failed to parse file AST',
           });
         }
       }

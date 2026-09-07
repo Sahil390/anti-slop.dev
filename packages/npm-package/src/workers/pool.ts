@@ -8,6 +8,7 @@ import {
   WorkerOutboundMessage,
 } from '@anti-slop/shared';
 import { getDefaultConcurrency } from './batcher';
+import { parseDocument } from '../parser';
 
 interface WorkerState {
   id: number;
@@ -210,7 +211,8 @@ export class WorkerPool {
 
       for (const file of batch.files) {
         try {
-          await fs.promises.readFile(file.absolutePath, 'utf-8');
+          const content = await fs.promises.readFile(file.absolutePath, 'utf-8');
+          parseDocument(content, file);
           processedFiles++;
         } catch (err: any) {
           errors.push({
