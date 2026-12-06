@@ -32,6 +32,7 @@ import {
   runCliAuthStatus,
 } from './auth/cli-auth';
 import { logger } from './utils/logger';
+import { promptRefactorApproval, runVerifiedRefactor } from './refactor';
 
 const program = new Command();
 
@@ -282,6 +283,73 @@ async function handlePipelineOutputs(
     await uploadPipelineResult(targetPath, result, opts, groupedReport);
   }
 }
+
+program
+  .command('refactor <file>')
+  .description('Preview or apply a verified AI refactor for one source file')
+  .option('--apply', 'Apply only after interactive approval', false)
+  .option('--ai-consent', 'Explicitly consent to sending this file to Gemini', false)
+  .option('--ai-model <model>', 'Gemini model ID (uses existing model configuration by default)')
+  .option('--validate', 'Run project validation after applying the refactor', false)
+  .option('--authorize-validation', 'Authorize project-local validation commands separately', false)
+  .option('--validate-cmd <cmds...>', 'Explicit project-local validation command(s)')
+  .option('--validate-timeout <ms>', 'Validation timeout in milliseconds', (val) => parseInt(val, 10))
+  .option('--offline', 'Reject refactor: AI refactoring requires Gemini access', false)
+  .option('--no-upload', 'Never upload refactor source or results to the dashboard', true)
+  .action(async (filePath: string, options) => {
+    try {
+      if (options.offline) {
+        throw new Error('Verified AI refactoring cannot run with --offline.');
+      }
+      if (options.validate && !options.authorizeValidation) {
+        throw new Error(
+          'Refactor verification requires separate --authorize-validation permission.'
+        );
+      }
+      const report = await runVerifiedRefactor(filePath, {
+        consent: Boolean(options.aiConsent),
+        model: options.aiModel,
+        apply: Boolean(options.apply),
+        validate: Boolean(options.validate),
+        authorizeValidation: Boolean(options.authorizeValidation),
+        validateCommands: options.validateCmd,
+        validateTimeoutMs: options.validateTimeout,
+        beforeApproval: async (candidate) => {
+          process.stderr.write(`\nCandidate diff:\n${candidate.diff}\n`);
+          process.stderr.write(
+            `\nDeterministic verification: ${candidate.before.score.slopIndex} -> ${candidate.after.score.slopIndex} (${candidate.before.issues.length} -> ${candidate.after.issues.length} issues)\n`
+          );
+          process.stderr.write(
+            `Model: configured ${candidate.configuredModel}; successful ${candidate.actualModel}\n`
+          );
+          if (candidate.summary) {
+            process.stderr.write(`Summary: ${candidate.summary}\n`);
+          }
+        },
+        approve: options.apply ? promptRefactorApproval : undefined,
+      });
+      if (!options.apply) {
+        process.stderr.write(`\n${report.diff}\n`);
+        process.stderr.write(
+          `\nVerified refactor: ${report.before.score.slopIndex} -> ${report.after.score.slopIndex} (${report.before.issues.length} -> ${report.after.issues.length} deterministic issues)\n`
+        );
+        process.stderr.write(
+          `Model: configured ${report.configuredModel}; successful ${report.actualModel}\n`
+        );
+      }
+      if (report.rolledBack) {
+        process.stderr.write('Verification failed; original file contents restored.\n');
+        process.exitCode = 1;
+      } else if (report.applied) {
+        process.stderr.write('Refactor applied successfully.\n');
+      } else {
+        process.stderr.write('Preview only; pass --apply for interactive approval.\n');
+      }
+    } catch (err: unknown) {
+      logger.error(err instanceof Error ? err.message : String(err));
+      process.exitCode = 1;
+    }
+  });
 
 program
   .command('scan [path]')

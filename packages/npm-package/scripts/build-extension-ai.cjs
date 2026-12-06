@@ -196,6 +196,25 @@ function main() {
   );
   fs.writeFileSync(geminiClientJsPath, geminiClientJs, 'utf-8');
 
+  const extensionSource = fs.readFileSync(path.join(extensionSrcDir, 'extension.ts'), 'utf-8').replace(/\r\n/g, '\n');
+  const promptStart = 'const prompt = `You are a senior software engineer fixing concrete code quality and static analysis findings.';
+  const promptStartIndex = extensionSource.indexOf(promptStart);
+  if (promptStartIndex < 0) {
+    throw new Error('Unable to reuse teammate refactor prompt: anchor changed in vscode-extension source.');
+  }
+  const promptEndIndex = extensionSource.indexOf('`;\n\n                const raw =', promptStartIndex);
+  if (promptEndIndex < 0) {
+    throw new Error('Unable to reuse teammate refactor prompt: closing template anchor changed.');
+  }
+  const promptTemplate = extensionSource.slice(promptStartIndex + 'const prompt = '.length, promptEndIndex + 1);
+  const refactorPromptPath = path.join(packageRoot, 'dist', 'ai', 'refactor-prompt.json');
+  fs.mkdirSync(path.dirname(refactorPromptPath), { recursive: true });
+  fs.writeFileSync(
+    refactorPromptPath,
+    JSON.stringify({ template: promptTemplate.slice(1, -1) }, null, 2),
+    'utf-8'
+  );
+
   // Guard: ensure no unadapted `require("vscode")` leaked into compiled JS outputs
   for (const rel of RELATIVE_AI_MODULES) {
     const jsPath = path.join(outDir, rel.replace(/\.ts$/, '.js'));

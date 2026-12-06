@@ -70,6 +70,7 @@ export {
   clearStoredAuthSession,
   getAuthFilePath,
 } from './auth/store';
+export * from './refactor';
 
 export interface SingleFileAnalysisResult {
   issues: SlopIssue[];
