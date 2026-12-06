@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import os from 'node:os';
@@ -561,7 +561,7 @@ describe('VALIDATION-001: opt-in code validation and plain-English reporting', (
 
     // CLI end-to-end with --validate and --authorize-validation writing JSON report
     const reportOut = path.join(dir, 'report.json');
-    const cliOut = execFileSync(
+    const cliRun = spawnSync(
       process.execPath,
       [
         DIST_CLI_PATH,
@@ -575,10 +575,25 @@ describe('VALIDATION-001: opt-in code validation and plain-English reporting', (
         'json',
         '--output',
         reportOut,
+        '--no-upload',
       ],
-      { cwd: PACKAGE_ROOT, encoding: 'utf-8' }
+      {
+        cwd: PACKAGE_ROOT,
+        encoding: 'utf-8',
+        env: {
+          ...process.env,
+          GEMINI_API_KEY: undefined,
+          GOOGLE_API_KEY: undefined,
+          ANTISLOP_TOKEN: undefined,
+          ANTISLOP_DASHBOARD_URL: undefined,
+          ANTISLOP_AUTH_FILE: path.join(dir, 'auth.json'),
+          ANTISLOP_AI_CONSENT_FILE: path.join(dir, 'consent.json'),
+          ANTISLOP_COMMAND_AUTH_FILE: path.join(dir, 'command-auth.json'),
+        },
+      }
     );
-    expect(cliOut).toContain('JSON report written');
+    expect(cliRun.status).toBe(0);
+    expect(cliRun.stderr).toContain('JSON report written');
 
     const report = JSON.parse(fs.readFileSync(reportOut, 'utf-8'));
     expect(report.validation).toBeDefined();

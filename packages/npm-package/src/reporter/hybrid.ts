@@ -316,6 +316,32 @@ function isAiLocationApproximate(
   const winStart = Math.max(0, start - 1 - 2);
   const winEnd = Math.min(fileLines.length, end + 2);
   const localWindow = fileLines.slice(winStart, winEnd).join('\n');
+  const claimedWindow = fileLines.slice(start - 1, end).join('\n');
+  if (!claimedWindow.trim()) {
+    return true;
+  }
+  if (/^\s*(?:\/\/|\/\*|\*)/.test(claimedWindow) && !/\b(comment|todo|fixme|narrator)\b/i.test(`${ai.pattern} ${ai.description}`)) {
+    return true;
+  }
+  if (/^\s*import\b/m.test(claimedWindow)) {
+    const aiSymbols = extractMentionedSymbols(`${ai.pattern} ${ai.description}`);
+    if (aiSymbols.size === 0 ||
+      !Array.from(aiSymbols).some((sym) => new RegExp(`\\b${escapeRegExp(sym)}\\b`).test(localWindow))) {
+      return true;
+    }
+  }
+  if (/^\s*export\b/m.test(claimedWindow)) {
+    const aiCombined = `${ai.pattern} ${ai.description}`;
+    const hasVerifiedConstruct =
+      /\bcatch|exception|throw|try|ternary|conditional|comment|todo|fixme|narrator\b/i.test(aiCombined) &&
+      /\bcatch\b|\?|\/\/|\/\*|\btodo\b|\bnarrator\b/i.test(localWindow);
+    const hasExplicitSymbol = Array.from(extractMentionedSymbols(aiCombined)).some(
+      (sym) => new RegExp(`\\b${escapeRegExp(sym)}\\b`).test(localWindow)
+    );
+    if (!hasVerifiedConstruct && !hasExplicitSymbol) {
+      return true;
+    }
+  }
   const mentioned = extractMentionedSymbols(`${ai.pattern} ${ai.description}`);
 
   // 1. Explicit symbol names must appear inside the claimed source window.

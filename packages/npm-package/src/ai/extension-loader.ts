@@ -56,6 +56,8 @@ export interface ExtensionGenerateOptions {
   maxRetries?: number;
   onRetryNotice?: (msg: string) => void;
   jsonMode?: boolean;
+  abortSignal?: AbortSignal;
+  requestTimeoutMs?: number;
 }
 
 export interface ExtensionGeminiService {

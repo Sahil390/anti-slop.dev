@@ -452,7 +452,7 @@ export function renderAiTerminalReport(ai: AiScanReport): void {
   console.log(
     pc.cyan(
       pc.bold(
-        `AI Slop Audit (${ai.model} · ${ai.mode} · excluded from deterministic score)`
+        `AI Slop Audit (${ai.configuredModel ? `configured ${ai.configuredModel}` : ai.model}${ai.actualModel ? ` · successful ${ai.actualModel}` : ''} · ${ai.mode} · excluded from deterministic score)`
       )
     )
   );
@@ -495,12 +495,12 @@ export function renderAiTerminalReport(ai: AiScanReport): void {
 
   for (const finding of ai.findings) {
     const loc = finding.lineRange
-      ? `${finding.file}:${finding.lineRange.start}${
+      ? `~${finding.file}:${finding.lineRange.start}${
           finding.lineRange.end && finding.lineRange.end !== finding.lineRange.start
             ? `-${finding.lineRange.end}`
             : ''
-        }`
-      : finding.file;
+        } (approx)`
+      : `~${finding.file} (approx)`;
     const sevColor =
       finding.severity === 'critical' || finding.severity === 'high'
         ? pc.red

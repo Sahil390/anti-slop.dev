@@ -11,6 +11,7 @@ import {
   selectAiHotspots,
 } from '../src/ai';
 import { runScanPipeline } from '../src/orchestrator';
+import { executeCliHybridScan } from '../src/cli-hybrid';
 import { generateJsonReport } from '../src/reporter/json';
 import { renderAiTerminalReport } from '../src/reporter/terminal';
 
@@ -296,6 +297,11 @@ describe('INTEGRATION-002: build-time reuse of extension AI modules in CLI', () 
       'export function bad(a: boolean, b: boolean) { return a ? 1 : b ? 2 : 3; }\n',
       'utf-8'
     );
+    fs.writeFileSync(
+      path.join(dir, 'second.ts'),
+      'export function second(a: boolean) { return a ? 1 : 2; }\n',
+      'utf-8'
+    );
 
     const { geminiClient, models } = loadExtensionAiModules();
     const seenUrls: string[] = [];
@@ -331,18 +337,24 @@ describe('INTEGRATION-002: build-time reuse of extension AI modules in CLI', () 
 
     const gs = geminiClient.GeminiService.getInstance(createCliExtensionContext());
     expect(await gs.ensureInitialized()).toBe(true);
-    const res = await runScanPipeline({
+    const res = await executeCliHybridScan({
       targetPath: dir,
       concurrency: 1,
       ai: true,
       aiConsent: true,
       aiApiKey: 'AIzaRetryKey',
+      deep: true,
       verbose: true,
+      showProgress: false,
+      skip: 'compile',
     });
 
     expect(seenUrls[0]).toContain('gemini-3.8-flash');
     expect(seenUrls[1]).toContain('gemini-3.6-flash');
-    expect(res.ai!.findings[0].pattern).toBe('Fallback Success Pattern');
+    expect(seenUrls[2]).toContain('gemini-3.6-flash');
+    expect(res.result.ai!.findings[0].pattern).toBe('Fallback Success Pattern');
+    expect(res.result.ai!.configuredModel).toBe('gemini-3.8-flash');
+    expect(res.result.ai!.actualModel).toBe('gemini-3.6-flash');
   }, 15000);
 
   it('supports skill and category selection flags and separates AI findings in JSON and terminal reports', async () => {

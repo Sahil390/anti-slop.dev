@@ -51,6 +51,26 @@ const EXPECTED_PRODUCTION_IDS = [
 
 const tempDirs: string[] = [];
 
+const CLI_SECRET_ENV_KEYS = [
+  'GEMINI_API_KEY',
+  'GOOGLE_API_KEY',
+  'ANTISLOP_TOKEN',
+  'ANTISLOP_DASHBOARD_URL',
+  'ANTISLOP_AUTH_FILE',
+  'ANTISLOP_AI_CONSENT_FILE',
+  'ANTISLOP_COMMAND_AUTH_FILE',
+] as const;
+
+function isolatedCliEnv(homeDir: string): NodeJS.ProcessEnv {
+  const env = { ...process.env };
+  for (const key of CLI_SECRET_ENV_KEYS) delete env[key];
+  env.ANTISLOP_HOME = homeDir;
+  env.ANTISLOP_AUTH_FILE = path.join(homeDir, 'auth.json');
+  env.ANTISLOP_AI_CONSENT_FILE = path.join(homeDir, 'consent.json');
+  env.ANTISLOP_COMMAND_AUTH_FILE = path.join(homeDir, 'command-auth.json');
+  return env;
+}
+
 function makeTempDir(prefix: string): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
   tempDirs.push(dir);
@@ -349,7 +369,10 @@ describe('ENGINE-006C production contextual kb004 integration', () => {
     const cliStdout = execFileSync(
       process.execPath,
       [DIST_CLI_PATH, 'scan', workspace, '--format', 'json'],
-      { encoding: 'utf-8' }
+      {
+        encoding: 'utf-8',
+        env: isolatedCliEnv(makeTempDir('antislop-006c-home-')),
+      }
     );
     const cliJson = JSON.parse(cliStdout);
     const cliRuleIds = new Set(cliJson.issues.map((i: SlopIssue) => i.ruleId));

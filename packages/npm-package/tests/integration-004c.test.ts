@@ -1,10 +1,12 @@
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { createServer } from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { executeCliHybridScan, parseSkipStages } from '../src/cli-hybrid';
 import {
+  runAiHotspotAnalysis,
   readPersistentAiConsent,
   readProjectCommandAuthorization,
   resetCliVscodeRuntime,
@@ -31,6 +33,9 @@ const ORIGINAL_ENV_KEYS = [
   'GEMINI_API_KEY',
   'GOOGLE_API_KEY',
   'ANTISLOP_HOME',
+  'ANTISLOP_AUTH_FILE',
+  'ANTISLOP_TOKEN',
+  'ANTISLOP_DASHBOARD_URL',
   'ANTISLOP_AI_CONSENT_FILE',
   'ANTISLOP_COMMAND_AUTH_FILE',
 ] as const;
@@ -81,6 +86,7 @@ beforeEach(() => {
   }
   const isolatedHome = createTempDir('antislop-004c-home-');
   process.env.ANTISLOP_HOME = isolatedHome;
+  process.env.ANTISLOP_AUTH_FILE = path.join(isolatedHome, 'auth.json');
   process.env.ANTISLOP_AI_CONSENT_FILE = path.join(isolatedHome, 'consent.json');
   process.env.ANTISLOP_COMMAND_AUTH_FILE = path.join(isolatedHome, 'command-auth.json');
 });
@@ -454,6 +460,62 @@ describe('INTEGRATION-004C: final CLI integration hardening', () => {
     expect(outcome.result.issues.some((i) => i.ruleId === 'ARTIFACT-002')).toBe(true);
   }, 20000);
 
+  it('cancels stalled AI requests at the SDK boundary and reports the file timeout', async () => {
+    const dir = createTempDir('antislop-004c-ai-timeout-');
+    const file = path.join(dir, 'slow.ts');
+    fs.writeFileSync(file, 'export const slow = true;\n', 'utf-8');
+    process.env.GEMINI_API_KEY = 'AIzaTimeoutTest';
+
+    let sawAbortSignal = false;
+    globalThis.fetch = (async (_url: RequestInfo | URL, init?: RequestInit) => {
+      return await new Promise<Response>((_resolve, reject) => {
+        const signal = init?.signal;
+        if (signal) {
+          sawAbortSignal = true;
+          signal.addEventListener('abort', () => {
+            reject(new DOMException('The operation was aborted.', 'AbortError'));
+          }, { once: true });
+        }
+      });
+    }) as typeof fetch;
+
+    const report = await runAiHotspotAnalysis({
+      consent: true,
+      discoveredFiles: [{
+        absolutePath: file,
+        relativePath: 'slow.ts',
+        extension: '.ts',
+        category: 'typescript',
+        sizeBytes: 25,
+      }],
+      localIssues: [],
+      localScore: {
+        slopIndex: 0,
+        grade: 'A',
+        penalties: {
+          artifact: 0,
+          logic: 0,
+          security: 0,
+          tailwind: 0,
+          component: 0,
+          clones: 0,
+          complexity: 0,
+          architecture: 0,
+        },
+      },
+      localSkipped: true,
+      deep: true,
+      requestTimeoutMs: 20,
+      fileTimeoutMs: 35,
+      maxFiles: 1,
+    });
+
+    expect(sawAbortSignal).toBe(true);
+    expect(report.errors).toHaveLength(1);
+    expect(report.errors[0].error).toMatch(/90 second|timed|abort/i);
+    expect(report.coverage?.unexpectedPartial).toBe(true);
+  }, 10000);
+
   it('marks uncorroborated AI locations approximate and builds credential-redacted AI-copy context preambles', () => {
     const dir = createTempDir('antislop-004c-approx-');
     fs.writeFileSync(
@@ -492,15 +554,39 @@ describe('INTEGRATION-004C: final CLI integration hardening', () => {
           file: 'widget.ts',
           lineRange: { start: 5, end: 5 },
         },
+        {
+          skillCategory: 'Architecture',
+          skillName: 'Test Skill',
+          severity: 'warning',
+          pattern: 'Unrelated Export',
+          description: 'This export is not backed by source',
+          suggestion: 'Remove it',
+          file: 'widget.ts',
+          lineRange: { start: 1, end: 1 },
+        },
+        {
+          skillCategory: 'Architecture',
+          skillName: 'Test Skill',
+          severity: 'warning',
+          pattern: 'Blank Line Finding',
+          description: 'No source construct exists here',
+          suggestion: 'Investigate',
+          file: 'widget.ts',
+          lineRange: { start: 3, end: 3 },
+        },
       ],
       { targetPath: dir }
     );
 
-    expect(grouped.findings).toHaveLength(2);
+    expect(grouped.findings).toHaveLength(4);
     const unverified = grouped.findings.find((f) => f.title === 'Missing Nonce Verification');
     const verified = grouped.findings.find((f) => f.title === 'Unsafe HTML Injection');
+    const unrelatedExport = grouped.findings.find((f) => f.title === 'Unrelated Export');
+    const blankLine = grouped.findings.find((f) => f.title === 'Blank Line Finding');
     expect(unverified?.locationApproximate).toBe(true);
     expect(verified?.locationApproximate).toBe(false);
+    expect(unrelatedExport?.locationApproximate).toBe(true);
+    expect(blankLine?.locationApproximate).toBe(true);
 
     // Redaction + preservation instructions in AI-copy preamble (no raw source snippets or secrets)
     const rawSecretText = 'Failed auth with GEMINI_API_KEY=AIzaSecret123456789012345678 and Bearer tok_abc12345';
@@ -565,6 +651,74 @@ describe('INTEGRATION-004C: final CLI integration hardening', () => {
     expect(html).toContain('widget.ts:5');
     expect(html).toContain('data-ai-preamble=');
   });
+
+  it('keeps JSON stdout clean during mocked authenticated dashboard synchronization', async () => {
+    const dir = createTempDir('antislop-004c-json-upload-');
+    fs.writeFileSync(path.join(dir, 'sample.ts'), 'export const sample = 1;\n', 'utf-8');
+    const home = createTempDir('antislop-004c-json-upload-home-');
+
+    let uploadRequests = 0;
+    let uploadBody = '';
+    const server = createServer((req, res) => {
+      if (req.method === 'POST' && req.url === '/api/scans/ingest') {
+        uploadRequests += 1;
+        req.on('data', (chunk) => { uploadBody += chunk; });
+        req.on('end', () => {
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ scanRunId: 'mock-run-004c', issueCount: 0, status: 'ok' }));
+        });
+        return;
+      }
+      res.writeHead(404, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ error: 'not found' }));
+    });
+
+    await new Promise<void>((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(0, '127.0.0.1', resolve);
+    });
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('Mock dashboard did not bind');
+    const dashboardUrl = `http://127.0.0.1:${address.port}`;
+
+    const child = spawn(
+      process.execPath,
+      [DIST_CLI_PATH, 'scan', dir, '--format', 'json', '--skip', 'compile+ai', '--upload', dashboardUrl],
+      {
+        cwd: PACKAGE_ROOT,
+        env: {
+          ...process.env,
+          GEMINI_API_KEY: undefined,
+          GOOGLE_API_KEY: undefined,
+          ANTISLOP_TOKEN: 'mock-token',
+          ANTISLOP_HOME: home,
+          ANTISLOP_AUTH_FILE: path.join(home, 'auth.json'),
+          ANTISLOP_AI_CONSENT_FILE: path.join(home, 'consent.json'),
+          ANTISLOP_COMMAND_AUTH_FILE: path.join(home, 'command-auth.json'),
+          ANTISLOP_DASHBOARD_URL: undefined,
+        },
+      }
+    );
+
+    let stdout = '';
+    let stderr = '';
+    child.stdout.setEncoding('utf-8');
+    child.stderr.setEncoding('utf-8');
+    child.stdout.on('data', (chunk) => { stdout += chunk; });
+    child.stderr.on('data', (chunk) => { stderr += chunk; });
+    const result = await new Promise<{ code: number | null }>((resolve, reject) => {
+      child.once('error', reject);
+      child.once('close', (code) => resolve({ code }));
+    });
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+
+    expect(result.code).toBe(0);
+    expect(stderr).toContain('Synced');
+    expect(uploadRequests).toBe(1);
+    expect(uploadBody).toContain('"source":"cli"');
+    expect(JSON.parse(stdout)).toBeTruthy();
+    expect(stderr).toContain('Synced');
+  }, 20000);
 
   it('emits live progress on stderr for html/terminal scans while keeping --format json stdout clean', () => {
     const dir = createTempDir('antislop-004c-cli-progress-');

@@ -346,7 +346,7 @@ export async function executeCliHybridScan(
       const compileStart = performance.now();
       writeLiveProgress(
         showProgress,
-        `[1/3 compile] Running ${resolvedCmds.commands.length} validation command(s)...`
+        `[1/3 compile] Running ${resolvedCmds.commands.length} validation command(s): ${resolvedCmds.commands.join(' | ')}`
       );
       validationResult = runCodeValidation({
         targetPath: resolvedTarget,
@@ -551,7 +551,7 @@ export async function executeCliHybridScan(
     if (event.phase === 'retry') {
       writeLiveProgress(
         true,
-        `  [ai ${event.completed}/${event.total}] Retrying ${event.file ?? ''}: ${event.message ?? 'transient failure'} (${formatElapsed(event.elapsedMs)})`
+        `  [ai ${event.completed}/${event.total}] Retrying ${event.file ?? 'current file'}: ${event.message ?? 'transient failure'} (${formatElapsed(event.elapsedMs)})`
       );
       return;
     }
@@ -646,7 +646,12 @@ export async function executeCliHybridScan(
       durationMs: aiReport.durationMs,
       detail: cov.stoppedReason || aiReport.errors[0]?.error || 'All AI file analyses failed',
     };
-  } else if (cov.failedFiles > 0 || cov.skippedFiles > 0 || cov.quotaExhausted) {
+  } else if (
+    cov.failedFiles > 0 ||
+    cov.quotaExhausted ||
+    cov.unexpectedPartial ||
+    (cov.deep && cov.skippedFiles > 0)
+  ) {
     aiStage = {
       status: 'partial',
       durationMs: aiReport.durationMs,

@@ -14,7 +14,7 @@
   "scripts": {
     "build": "tsc && node scripts/build-extension-ai.cjs && node -e \"const fs=require('node:fs');fs.mkdirSync('dist/rules',{recursive:true});fs.copyFileSync('rules/structural-v0.2.json','dist/rules/structural-v0.2.json');fs.copyFileSync('rules/contextual-kb004.json','dist/rules/contextual-kb004.json');fs.mkdirSync('dist/validation',{recursive:true});fs.copyFileSync('scripts/run-command-tree.cjs','dist/validation/run-command-tree.cjs');\"",
     "dev": "tsc --watch",
-    "test": "vitest run --dir tests"
+    "test": "vitest run --dir tests --poolOptions.threads.maxThreads=2 --poolOptions.threads.minThreads=1"
   },
   "dependencies": {
     "@anti-slop/shared": "*",

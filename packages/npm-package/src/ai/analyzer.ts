@@ -51,6 +51,7 @@ export interface AiCoverageMetrics {
   readonly localBypassed: boolean;
   readonly quotaExhausted?: boolean;
   readonly stoppedReason?: string;
+  readonly unexpectedPartial?: boolean;
 }
 
 export interface AiProgressEvent {
@@ -66,6 +67,8 @@ export interface AiProgressEvent {
 export interface AiScanReport {
   readonly consented: boolean;
   readonly model: string;
+  readonly configuredModel?: string;
+  readonly actualModel?: string;
   readonly mode: 'unified' | 'skills' | 'category';
   readonly selectedSkills: readonly string[];
   readonly hotspotFiles: readonly string[];
@@ -96,6 +99,10 @@ export interface RunAiHotspotAnalysisOptions {
   readonly pacingMs?: number;
   readonly logger?: (message: string) => void;
   readonly onProgress?: (event: AiProgressEvent) => void;
+  /** Per-request SDK HTTP timeout (default 60 seconds). */
+  readonly requestTimeoutMs?: number;
+  /** Overall cancellation deadline per file (default 90 seconds). */
+  readonly fileTimeoutMs?: number;
 }
 
 export function requireAiConsent(consent?: boolean): void {
@@ -389,12 +396,26 @@ export async function runAiHotspotAnalysis(
   const start = performance.now();
   const { geminiClient, skills } = loadExtensionAiModules();
 
+  let currentFile = '';
+  let currentCompleted = 0;
+  let lastRetryNotice: string | undefined;
+  let pendingFallbackModel: string | undefined;
+  let stickyFallbackModel: string | undefined;
+  let totalSelected = 0;
+
   const forwardRetryOrLog = (msg: string) => {
     options.logger?.(msg);
+    if (lastRetryNotice === msg) return;
+    lastRetryNotice = msg;
+    const fallbackMatch = msg.match(/Switching to ([^\s]+) pool/i);
+    if (fallbackMatch?.[1]) {
+      pendingFallbackModel = fallbackMatch[1];
+    }
     options.onProgress?.({
       phase: 'retry',
-      completed: 0,
-      total: 0,
+      file: currentFile,
+      completed: currentCompleted,
+      total: totalSelected,
       message: msg,
       elapsedMs: Math.round(performance.now() - start),
     });
@@ -416,7 +437,8 @@ export async function runAiHotspotAnalysis(
   }
 
   const { key } = await geminiService.getApiKey();
-  const activeModel = geminiService.getActiveModelName();
+  const configuredModel = geminiService.getActiveModelName();
+  let activeModel = configuredModel;
   const skillManager = new skills.SkillManager(key || '', activeModel, geminiService);
   const selection = resolveSkillSelection(
     skillManager,
@@ -436,7 +458,7 @@ export async function runAiHotspotAnalysis(
   );
 
   const totalEligibleFiles = options.discoveredFiles.length;
-  const totalSelected = hotspots.length;
+  totalSelected = hotspots.length;
   const analyzedFiles: AiHotspotFileReport[] = [];
   const allFindings: AiSkillFinding[] = [];
   const errors: AiScanError[] = [];
@@ -445,6 +467,15 @@ export async function runAiHotspotAnalysis(
   let failedFiles = 0;
   let quotaExhausted = false;
   let stoppedReason: string | undefined;
+  let unexpectedPartial = false;
+  const requestTimeoutMs =
+    typeof options.requestTimeoutMs === 'number' && options.requestTimeoutMs > 0
+      ? options.requestTimeoutMs
+      : 60_000;
+  const fileTimeoutMs =
+    typeof options.fileTimeoutMs === 'number' && options.fileTimeoutMs > 0
+      ? options.fileTimeoutMs
+      : 90_000;
 
   options.onProgress?.({
     phase: 'start',
@@ -456,6 +487,13 @@ export async function runAiHotspotAnalysis(
   for (let i = 0; i < hotspots.length; i++) {
     const hotspot = hotspots[i];
     const relPath = hotspot.file.relativePath;
+    currentFile = relPath;
+    currentCompleted = i;
+    pendingFallbackModel = undefined;
+    lastRetryNotice = undefined;
+    if (stickyFallbackModel) {
+      skillManager.updateModel(stickyFallbackModel);
+    }
     attemptedFiles += 1;
 
     options.onProgress?.({
@@ -485,6 +523,37 @@ export async function runAiHotspotAnalysis(
       });
       continue;
     }
+
+    const fileController = new AbortController();
+    const fileDeadline = setTimeout(() => {
+      fileController.abort(new DOMException(
+        `AI request exceeded ${fileTimeoutMs}ms for ${relPath}`,
+        'TimeoutError'
+      ));
+    }, fileTimeoutMs);
+    const originalGenerateWithRetry = geminiService.generateWithRetry.bind(geminiService);
+    geminiService.generateWithRetry = async (
+      prompt,
+      customModelOrOpts,
+      maxRetriesArg,
+      onRetryNoticeArg
+    ) => {
+      const boundedOpts =
+        typeof customModelOrOpts === 'object'
+          ? {
+              ...customModelOrOpts,
+              abortSignal: fileController.signal,
+              requestTimeoutMs,
+            }
+          : {
+              customModel: customModelOrOpts,
+              maxRetries: maxRetriesArg,
+              onRetryNotice: onRetryNoticeArg,
+              abortSignal: fileController.signal,
+              requestTimeoutMs,
+            };
+      return originalGenerateWithRetry(prompt, boundedOpts);
+    };
 
     try {
       let skillAnalysis: ExtensionSkillAnalysisResult;
@@ -529,7 +598,19 @@ export async function runAiHotspotAnalysis(
         results: skillAnalysis.results,
         findings: fileFindings,
       });
+      if (pendingFallbackModel) {
+        stickyFallbackModel = pendingFallbackModel;
+        activeModel = pendingFallbackModel;
+        skillManager.updateModel(pendingFallbackModel);
+      } else {
+        const successfulModel = geminiService.getActiveModelName();
+        if (successfulModel) {
+          activeModel = successfulModel;
+        }
+      }
       successfulFiles += 1;
+      clearTimeout(fileDeadline);
+      geminiService.generateWithRetry = originalGenerateWithRetry;
 
       options.onProgress?.({
         phase: 'file',
@@ -545,6 +626,8 @@ export async function runAiHotspotAnalysis(
       }
     } catch (err) {
       failedFiles += 1;
+      clearTimeout(fileDeadline);
+      geminiService.generateWithRetry = originalGenerateWithRetry;
       const errMsg = err instanceof Error ? err.message : String(err);
       errors.push({
         file: relPath,
@@ -560,6 +643,10 @@ export async function runAiHotspotAnalysis(
         elapsedMs: Math.round(performance.now() - start),
       });
 
+      if (!isQuotaOrAuthAbortError(errMsg)) {
+        unexpectedPartial = true;
+        stoppedReason = stoppedReason || errMsg;
+      }
       if (isQuotaOrAuthAbortError(errMsg)) {
         quotaExhausted = true;
         stoppedReason = errMsg;
@@ -585,6 +672,8 @@ export async function runAiHotspotAnalysis(
   return {
     consented: true,
     model: activeModel,
+    configuredModel,
+    actualModel: activeModel,
     mode: selection.mode,
     selectedSkills: selection.resolvedNames,
     hotspotFiles: hotspotPaths,
@@ -603,6 +692,7 @@ export async function runAiHotspotAnalysis(
       deep,
       localBypassed: localSkipped,
       ...(quotaExhausted ? { quotaExhausted, stoppedReason } : {}),
+      ...(unexpectedPartial ? { unexpectedPartial, stoppedReason } : {}),
     },
     durationMs,
   };
