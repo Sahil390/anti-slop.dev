@@ -19,6 +19,7 @@ import {
 export * from './discovery';
 export * from './workers';
 export * from './orchestrator';
+export * from './validation';
 export * from './utils/logger';
 export * from './ast/parser';
 export * from './ast/visitor';

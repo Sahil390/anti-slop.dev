@@ -42,8 +42,21 @@ import { evaluateQualityGate } from './analysis/gate';
 import { aggregateCodebaseMetrics, computeSlopScore } from './analysis/metrics';
 import { loadProjectConfig } from './config/loader';
 import { applyFixesToWorkspace, type FixApplicationResult } from './fixer/autofix';
+import {
+  runCodeValidation,
+  type CodeValidationCommandResult,
+  type CodeValidationReport,
+  type TranslatedValidationDiagnostic,
+} from './validation';
 
-export type { ShadowDiagnostic, ShadowIncompleteFile, ShadowScanReport };
+export type {
+  CodeValidationCommandResult,
+  CodeValidationReport,
+  ShadowDiagnostic,
+  ShadowIncompleteFile,
+  ShadowScanReport,
+  TranslatedValidationDiagnostic,
+};
 
 export interface ShadowScanOptions extends ScanOptions {
   /** Opt-in experimental/advisory declarative shadow analysis (remaining non-production rules or custom pack). */
@@ -54,6 +67,14 @@ export interface ShadowScanOptions extends ScanOptions {
   productionRuntimeLimits?: Partial<RuntimeBudgetLimits>;
   /** Optional runtime budget overrides for shadow evaluation (primarily for testing). */
   shadowRuntimeLimits?: Partial<RuntimeBudgetLimits>;
+  /** Opt-in project-local code validation executed before offline slop scanning. */
+  validate?: boolean;
+  /** Explicit authorization required before executing project validation commands. */
+  authorizeCommands?: boolean;
+  /** Optional explicit validation command(s) overriding project-local auto-discovery. */
+  validateCommands?: readonly string[];
+  /** Optional validation command timeout in milliseconds (default: 30000). */
+  validateTimeoutMs?: number;
 }
 
 export interface PipelineResult {
@@ -72,6 +93,7 @@ export interface PipelineResult {
   fixResult?: FixApplicationResult;
   productionAnalysis?: ShadowScanReport;
   shadow?: ShadowScanReport;
+  validation?: CodeValidationReport;
 }
 
 function compareSlopIssues(a: SlopIssue, b: SlopIssue): number {
@@ -306,6 +328,19 @@ export async function runScanPipeline(options: ShadowScanOptions): Promise<Pipel
   const resolvedTarget = path.resolve(process.cwd(), options.targetPath || '.');
   const { config: projectConfig } = loadProjectConfig(resolvedTarget, options.configPath);
 
+  // Run explicit opt-in pre-scan code validation BEFORE offline slop scanning (skipped on dryRun).
+  // Requires explicit authorization before executing any project command; continues slop scan even if validation fails.
+  const validation =
+    options.validate && !options.dryRun
+      ? runCodeValidation({
+          targetPath: resolvedTarget,
+          projectConfig,
+          authorized: options.authorizeCommands,
+          commands: options.validateCommands,
+          timeoutMs: options.validateTimeoutMs,
+        })
+      : undefined;
+
   // Load and validate bundled production rules and optional shadow pack BEFORE worker startup.
   const ruleSetup = loadPipelineRuleSetup(options);
 
@@ -427,6 +462,7 @@ export async function runScanPipeline(options: ShadowScanOptions): Promise<Pipel
       diffScoped: false,
       productionAnalysis,
       ...(shadow ? { shadow } : {}),
+      ...(validation ? { validation } : {}),
     };
   }
 
@@ -563,5 +599,6 @@ export async function runScanPipeline(options: ShadowScanOptions): Promise<Pipel
     fixResult,
     productionAnalysis,
     ...(shadow ? { shadow } : {}),
+    ...(validation ? { validation } : {}),
   };
 }

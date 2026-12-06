@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { execSync } from 'node:child_process';
 import type { SlopIssue, TextEdit } from '@anti-slop/shared';
+import { executeLocalCommand } from '../validation/runner';
 
 export interface FixApplicationResult {
   filesModified: number;
@@ -115,20 +115,24 @@ export function applyFixesToWorkspace(
 
   if (filesModified > 0 && verifyCommands.length > 0) {
     for (const cmd of verifyCommands) {
-      try {
-        execSync(cmd, { cwd: baseDir, stdio: 'pipe' });
-      } catch (err: any) {
+      const verifyResult = executeLocalCommand(cmd, { cwd: baseDir });
+      if (!verifyResult.passed) {
         // Verification failed -> roll back all modified files atomically
         for (const [absPath, originalContent] of backups.entries()) {
           fs.writeFileSync(absPath, originalContent, 'utf-8');
         }
+        const detail =
+          verifyResult.spawnError ||
+          verifyResult.stderr.trim() ||
+          verifyResult.stdout.trim() ||
+          `Command exited with code ${String(verifyResult.exitCode)}`;
         return {
           filesModified: 0,
           fixesApplied: 0,
           modifiedFiles: [],
           verified: false,
           rolledBack: true,
-          verificationError: `Verification command "${cmd}" failed: ${err?.message || err}`,
+          verificationError: `Verification command "${cmd}" failed: ${detail}`,
         };
       }
     }

@@ -6,6 +6,7 @@ import type {
   SlopSeverity,
   SlopScoreBreakdown,
 } from '@anti-slop/shared';
+import type { CodeValidationReport } from '../validation';
 import type { ShadowScanReport } from '../workers/shadow-contracts';
 
 const CATEGORY_LABELS: Record<SlopCategory, string> = {
@@ -173,4 +174,50 @@ export function renderShadowTerminalReport(shadow: ShadowScanReport): void {
     console.log(renderIssueBlock(finding));
     console.log('');
   }
+}
+
+/**
+ * Render pre-scan project validation results in a separate terminal section with
+ * plain-English explanations, preserved original errors, and actionable suggestions.
+ */
+export function renderValidationTerminalReport(validation: CodeValidationReport): void {
+  console.log(pc.dim('────────────────────────────────────────────────────'));
+  const badge = validation.passed ? pc.green(pc.bold('PASSED')) : pc.red(pc.bold('FAILED'));
+  console.log(
+    pc.bold(`Code Validation: ${badge}`) +
+      pc.dim(
+        ` (${validation.passedCommands}/${validation.totalCommands} commands passed · ${validation.durationMs}ms${
+          validation.timedOutCommands > 0 ? ` · ${validation.timedOutCommands} timed out` : ''
+        })`
+      )
+  );
+  console.log('');
+
+  if (validation.totalCommands === 0) {
+    console.log(pc.dim('  No project-local compiler, build, or test commands were detected.'));
+    console.log('');
+    return;
+  }
+
+  for (const cmdRes of validation.results) {
+    const icon = cmdRes.passed ? pc.green('✔') : pc.red('✖');
+    const meta = cmdRes.timedOut
+      ? `TIMED OUT after ${cmdRes.durationMs}ms`
+      : `exit ${cmdRes.exitCode ?? 'null'} · ${cmdRes.durationMs}ms`;
+    console.log(`  ${icon} ${pc.bold(cmdRes.command)} ${pc.dim(`(${meta})`)}`);
+
+    for (const diag of cmdRes.diagnostics) {
+      const loc = diag.file
+        ? `${diag.file}${diag.line !== undefined ? `:${diag.line}` : ''}${
+            diag.column !== undefined ? `:${diag.column}` : ''
+          }`
+        : undefined;
+      const prefix = loc ? pc.cyan(loc) + ' ' : '';
+      const codeTag = diag.code ? pc.yellow(`[${diag.code}] `) : '';
+      console.log(`    ${codeTag}${prefix}${diag.plainEnglish}`);
+      console.log(`      ${pc.dim(`Original: ${diag.originalMessage}`)}`);
+      console.log(`      ${pc.dim(pc.italic(`→ ${diag.suggestion}`))}`);
+    }
+  }
+  console.log('');
 }

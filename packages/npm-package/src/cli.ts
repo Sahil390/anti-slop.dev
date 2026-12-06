@@ -3,7 +3,11 @@ import path from 'node:path';
 import { Command } from 'commander';
 import type { OutputFormat, QualityGateConfig } from '@anti-slop/shared';
 import { runScanPipeline, type PipelineResult } from './orchestrator.js';
-import { renderShadowTerminalReport, renderTerminalReport } from './reporter/terminal';
+import {
+  renderShadowTerminalReport,
+  renderTerminalReport,
+  renderValidationTerminalReport,
+} from './reporter/terminal';
 import { writeMarkdownReport } from './reporter/markdown';
 import { generateJsonReport, writeJsonReport } from './reporter/json';
 import { writeSarifReport } from './reporter/sarif';
@@ -52,7 +56,7 @@ async function handlePipelineOutputs(
     }
   }
 
-  if (result.discovery.totalCount > 0 || result.shadow) {
+  if (result.discovery.totalCount > 0 || result.shadow || result.validation) {
     const jsonString = generateJsonReport(
       result.issues,
       result.totalProcessedFiles,
@@ -66,6 +70,7 @@ async function handlePipelineOutputs(
         maintenanceImpact: result.maintenanceImpact,
         gateResult: result.gateResult,
         ...(result.productionAnalysis ? { productionAnalysis: result.productionAnalysis } : {}),
+        ...(result.validation ? { validation: result.validation } : {}),
         ...(result.shadow ? { shadow: result.shadow } : {}),
       }
     );
@@ -124,6 +129,10 @@ async function handlePipelineOutputs(
             .map((f) => `${f.file} [${f.reason}]`)
             .join(', ')}`
         );
+      }
+
+      if (result.validation) {
+        renderValidationTerminalReport(result.validation);
       }
 
       if (result.shadow) {
@@ -243,8 +252,12 @@ program
   .option('--token <token>', 'API token for dashboard upload')
   .option('--project <name>', 'Project name for uploaded dashboard scan')
   .option('--fail-on-error', 'Exit non-zero if error-severity issues are found', false)
-  .option('--shadow', 'Run experimental v0.2 declarative rules in isolated shadow mode', false)
-  .option('--shadow-pack <file>', 'Path to declarative v0.2 shadow rule pack JSON')
+  .option('--validate', 'Run opt-in local code validation before slop scanning (requires --authorize-validation)', false)
+  .option('--authorize-validation', 'Explicitly authorize execution of project-local validation commands', false)
+  .option('--validate-cmd <cmds...>', 'Explicit project-local validation command(s) to execute')
+  .option('--validate-timeout <ms>', 'Validation command timeout in milliseconds (default: 30000)', (val) => parseInt(val, 10))
+  .option('--shadow', 'Run experimental declarative rules in isolated shadow mode', false)
+  .option('--shadow-pack <file>', 'Path to custom declarative shadow rule pack JSON')
   .option('--dry-run', 'Run Stage 1 discovery without full analysis', false)
   .option('--verbose', 'Show detailed diagnostic timings and worker logs', false)
   .action(async (targetPath = '.', options) => {
@@ -266,6 +279,10 @@ program
         uploadUrl: options.upload,
         apiToken: options.token,
         projectName: options.project,
+        validate: Boolean(options.validate),
+        authorizeCommands: Boolean(options.authorizeValidation),
+        validateCommands: options.validateCmd,
+        validateTimeoutMs: options.validateTimeout,
         shadow: Boolean(options.shadow),
         shadowPackPath: options.shadowPack,
         dryRun: options.dryRun,

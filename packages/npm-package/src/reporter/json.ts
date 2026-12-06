@@ -8,6 +8,7 @@ import type {
   SlopIssue,
   SlopScoreBreakdown,
 } from '@anti-slop/shared';
+import type { CodeValidationReport } from '../validation';
 import type {
   ShadowDiagnostic,
   ShadowIncompleteFile,
@@ -36,6 +37,7 @@ export interface JsonScanReport {
   issues: SlopIssue[];
   incompleteFiles?: ShadowIncompleteFile[];
   diagnostics?: ShadowDiagnostic[];
+  validation?: CodeValidationReport;
   shadow?: ShadowScanReport;
 }
 
@@ -52,6 +54,7 @@ export function generateJsonReport(
     maintenanceImpact?: MaintenanceImpact;
     gateResult?: QualityGateResult;
     productionAnalysis?: ShadowScanReport;
+    validation?: CodeValidationReport;
     shadow?: ShadowScanReport;
   }
 ): string {
@@ -86,6 +89,7 @@ export function generateJsonReport(
           diagnostics: extras.productionAnalysis.diagnostics,
         }
       : {}),
+    ...(extras?.validation ? { validation: extras.validation } : {}),
     ...(extras?.shadow ? { shadow: extras.shadow } : {}),
   };
 
