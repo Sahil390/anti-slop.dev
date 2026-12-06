@@ -2,6 +2,7 @@ import Link from "next/link";
 import { ArrowUpRight } from "lucide-react";
 import { loadDashboardContext } from "@/lib/supabase/dashboard-data";
 import SetupBanner from "@/components/dashboard/SetupBanner";
+import DeleteScanButton from "@/components/dashboard/DeleteScanButton";
 import { RunStatusBadge, SourceBadge } from "@/components/dashboard/Badges";
 
 export default async function ScanReportsPage() {
@@ -82,7 +83,17 @@ export default async function ScanReportsPage() {
                       </div>
                     </td>
                     <td className="px-6 py-4 text-white/65">
-                      {scan.total_files} file(s) · {scan.duration_ms}ms
+                      <div>
+                        {scan.total_files} file(s) · {scan.duration_ms}ms
+                      </div>
+                      {typeof scan.metadata?.slopIndex === "number" && (
+                        <div className="text-[10px] text-white/40 mt-0.5">
+                          Index {scan.metadata.slopIndex}/100
+                          {typeof scan.metadata.grade === "string"
+                            ? ` (${scan.metadata.grade})`
+                            : ""}
+                        </div>
+                      )}
                     </td>
                     <td className="px-6 py-4">
                       <RunStatusBadge status={scan.status} />
@@ -94,12 +105,15 @@ export default async function ScanReportsPage() {
                       </span>
                     </td>
                     <td className="px-6 py-4 text-right">
-                      <Link
-                        href={`/dashboard/reports/${scan.id}`}
-                        className="inline-flex items-center gap-1 text-terminal-green hover:underline"
-                      >
-                        Audit <ArrowUpRight size={13} />
-                      </Link>
+                      <div className="inline-flex items-center gap-3">
+                        <Link
+                          href={`/dashboard/reports/${scan.id}`}
+                          className="inline-flex items-center gap-1 text-terminal-green hover:underline"
+                        >
+                          Audit <ArrowUpRight size={13} />
+                        </Link>
+                        <DeleteScanButton scanId={scan.id} />
+                      </div>
                     </td>
                   </tr>
                 ))}

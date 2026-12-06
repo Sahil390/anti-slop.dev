@@ -1,7 +1,6 @@
 import Navbar from "@/components/Navbar";
 import Footer from "@/components/Footer";
 import { Terminal, Copy, Monitor } from "lucide-react";
-import KineticCenterBuild from "@/components/ui/smoothui/kinetic-center-build";
 
 export const metadata = {
   title: "Installation | AntiSlop.dev",

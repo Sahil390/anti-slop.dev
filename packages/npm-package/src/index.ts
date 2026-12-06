@@ -60,6 +60,16 @@ export {
   type UploadScanOptions,
   type UploadScanResponse,
 } from './reporter/uploader';
+export {
+  runBrowserSupabaseAuthFlow,
+  type BrowserAuthFlowOptions,
+} from './auth/browser-auth';
+export {
+  loadStoredAuthSession,
+  saveStoredAuthSession,
+  clearStoredAuthSession,
+  getAuthFilePath,
+} from './auth/store';
 
 export interface SingleFileAnalysisResult {
   issues: SlopIssue[];

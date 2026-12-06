@@ -83,6 +83,18 @@
         "title": "Anti-Slop: Verified AI Refactor Preview"
       },
       {
+        "command": "anti-slop.signIn",
+        "title": "Anti-Slop: Sign In with Supabase"
+      },
+      {
+        "command": "anti-slop.authStatus",
+        "title": "Anti-Slop: Supabase Account Status"
+      },
+      {
+        "command": "anti-slop.signOut",
+        "title": "Anti-Slop: Sign Out of Supabase"
+      },
+      {
         "command": "anti-slop.configureDashboardToken",
         "title": "Anti-Slop: Configure Dashboard Sync Token"
       },
@@ -155,6 +167,9 @@
             "**/node_modules/**",
             "**/dist/**",
             "**/build/**",
+            "**/.next/**",
+            "**/.turbo/**",
+            "**/.vercel/**",
             "**/.git/**"
           ],
           "description": "Glob patterns to exclude from analysis",
@@ -163,9 +178,15 @@
         "antiSlop.dashboardUrl": {
           "type": "string",
           "scope": "application",
-          "default": "http://localhost:3000",
+          "default": "https://anti-slop-dev.vercel.app",
           "description": "Anti-Slop Audit Dashboard base URL for syncing VS Code analysis results",
           "order": 9
+        },
+        "antiSlop.autoSyncToDashboard": {
+          "type": "boolean",
+          "default": true,
+          "description": "Automatically push scan results to the Anti-Slop Dashboard after analysis when signed in with Supabase",
+          "order": 10
         }
       }
     },

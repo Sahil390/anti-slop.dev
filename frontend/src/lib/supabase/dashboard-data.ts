@@ -1,3 +1,4 @@
+import { cache } from "react";
 import { getSupabasePublicStatus } from "./config";
 import { hasSupabaseSecretKey } from "./admin-config";
 import { createServerSupabaseClient } from "./server";
@@ -40,7 +41,7 @@ export interface DashboardContextData {
   auditEvents: AuditEventRecord[];
 }
 
-export async function loadDashboardContext(): Promise<DashboardContextData> {
+export const loadDashboardContext = cache(async function loadDashboardContext(): Promise<DashboardContextData> {
   const publicStatus = getSupabasePublicStatus();
   const configured = publicStatus.isConfigured;
   const hasSecretKey = hasSupabaseSecretKey();
@@ -118,7 +119,9 @@ export async function loadDashboardContext(): Promise<DashboardContextData> {
       .order("created_at", { ascending: false }),
     supabase
       .from("scan_runs")
-      .select("*, projects(id, name, repo_slug)")
+      .select(
+        "id, user_id, project_id, source, branch, commit_sha, total_files, duration_ms, vibe_score, issue_count, error_count, warning_count, info_count, status, metadata, created_at, projects(id, name, repo_slug)"
+      )
       .eq("user_id", user.id)
       .order("created_at", { ascending: false })
       .limit(50),
@@ -191,7 +194,7 @@ export async function loadDashboardContext(): Promise<DashboardContextData> {
   }
 
   const projects = (projectsRes.data ?? []) as ProjectRecord[];
-  const scans = (scansRes.data ?? []) as ScanRunRecord[];
+  const scans = (scansRes.data ?? []) as unknown as ScanRunRecord[];
   const issues = (issuesRes.data ?? []) as ScanIssueRecord[];
 
   return {
@@ -222,4 +225,4 @@ export async function loadDashboardContext(): Promise<DashboardContextData> {
     tokens: (tokensRes.data ?? []) as ApiTokenRecord[],
     auditEvents: (eventsRes.data ?? []) as AuditEventRecord[],
   };
-}
+});

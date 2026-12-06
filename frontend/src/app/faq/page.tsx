@@ -7,36 +7,36 @@ import BasicAccordion, { AccordionItem } from "@/components/ui/smoothui/basic-ac
 import { 
   Terminal, Shield, Cpu, Zap, HelpCircle, FileSearch, 
   Settings, Wrench, Download, GitBranch, Box, CheckCircle, 
-  FileText, Activity, AlertCircle, Users
+  FileText, AlertCircle
 } from "lucide-react";
 import { useEffect, useState } from "react";
 import Link from "next/link";
 
+const FAQ_NAV_ITEMS = [
+  { id: "general", label: "General" },
+  { id: "installation", label: "Installation" },
+  { id: "scanning", label: "Scanning & Detection" },
+  { id: "ast", label: "AST & Engine" },
+  { id: "rules", label: "Detection Rules" },
+  { id: "accuracy", label: "Accuracy" },
+  { id: "reports", label: "Reports" },
+  { id: "vscode", label: "VS Code Extension" },
+  { id: "autofix", label: "Auto-Fix" },
+  { id: "llm", label: "AI Providers" },
+  { id: "privacy", label: "Privacy & Security" },
+  { id: "git", label: "Git & Safety" },
+  { id: "performance", label: "Performance" },
+  { id: "configuration", label: "Configuration" },
+  { id: "teams", label: "CI/CD & Teams" },
+  { id: "troubleshooting", label: "Troubleshooting" },
+];
+
 const FaqNavLinks = () => {
   const [activeSection, setActiveSection] = useState("general");
 
-  const navItems = [
-    { id: "general", label: "General" },
-    { id: "installation", label: "Installation" },
-    { id: "scanning", label: "Scanning & Detection" },
-    { id: "ast", label: "AST & Engine" },
-    { id: "rules", label: "Detection Rules" },
-    { id: "accuracy", label: "Accuracy" },
-    { id: "reports", label: "Reports" },
-    { id: "vscode", label: "VS Code Extension" },
-    { id: "autofix", label: "Auto-Fix" },
-    { id: "llm", label: "AI Providers" },
-    { id: "privacy", label: "Privacy & Security" },
-    { id: "git", label: "Git & Safety" },
-    { id: "performance", label: "Performance" },
-    { id: "configuration", label: "Configuration" },
-    { id: "teams", label: "CI/CD & Teams" },
-    { id: "troubleshooting", label: "Troubleshooting" },
-  ];
-
   useEffect(() => {
     const handleScroll = () => {
-      const sections = navItems.map(item => item.id);
+      const sections = FAQ_NAV_ITEMS.map(item => item.id);
       for (const section of sections) {
         const el = document.getElementById(section);
         if (el) {
@@ -60,7 +60,7 @@ const FaqNavLinks = () => {
           <KineticCenterBuild phrases={["Knowledge Base", "FAQ", "Help Center"]} interval={4000} className="!justify-start gap-1" />
         </div>
         <div className="flex flex-col gap-3 pl-4 border-l border-white/10 relative max-h-[60vh] overflow-y-auto no-scrollbar py-2">
-          {navItems.map((item) => {
+          {FAQ_NAV_ITEMS.map((item) => {
             const isActive = activeSection === item.id;
             return (
               <div key={item.id} className="relative">
@@ -178,7 +178,7 @@ const GENERAL_FAQS: AccordionItem[] = [
     content: (
       <div className="space-y-4">
         <p>
-          No. AntiSlop's normal detection pipeline is based primarily on <strong>deterministic static analysis</strong>. JavaScript, TypeScript, and CSS are analyzed structurally using Abstract Syntax Trees (ASTs) rather than sending your source code to an AI model.
+          No. AntiSlop&apos;s normal detection pipeline is based primarily on <strong>deterministic static analysis</strong>. JavaScript, TypeScript, and CSS are analyzed structurally using Abstract Syntax Trees (ASTs) rather than sending your source code to an AI model.
         </p>
         <p>
           LLMs are part of the <strong>optional Auto-Fix remediation layer</strong>, which you explicitly invoke only when you want the AI to rewrite a complex chunk of detected slop.
@@ -367,7 +367,7 @@ const AST_FAQS: AccordionItem[] = [
           AST analysis allows AntiSlop to reliably understand <strong>actual programming constructs</strong> rather than just text.
         </p>
         <p>
-          For example, a plain text regex search for <code>console.log</code> might accidentally flag a comment like <code>// Remove console.log</code> or a string variable. An AST-based rule knows the difference between a comment, a string literal, and an actual function call expression, resulting in drastically fewer false positives.
+          For example, a plain text regex search for <code>console.log</code> might accidentally flag a comment like <code>{"// Remove console.log"}</code> or a string variable. An AST-based rule knows the difference between a comment, a string literal, and an actual function call expression, resulting in drastically fewer false positives.
         </p>
       </div>
     )
@@ -439,7 +439,7 @@ const RULES_FAQS: AccordionItem[] = [
     content: (
       <div className="space-y-4">
         <p>
-          Yes. You can disable specific rules via inline comments in your code (e.g., <code>// antislop-disable-next-line</code>) if you need a quick override. Support for disabling rules globally via configuration is currently planned.
+          Yes. You can disable specific rules via inline comments in your code (e.g., <code>{"// antislop-disable-next-line"}</code>) if you need a quick override. Support for disabling rules globally via configuration is currently planned.
         </p>
       </div>
     )
@@ -487,7 +487,7 @@ const ACCURACY_FAQS: AccordionItem[] = [
       <div className="space-y-4">
         <p>We keep false positives low through several strict engineering practices:</p>
         <ul className="list-disc pl-5 space-y-1.5 marker:text-white/30 text-sm">
-          <li><strong>AST-aware analysis:</strong> We don't rely on naive pattern matching.</li>
+          <li><strong>AST-aware analysis:</strong> We don&apos;t rely on naive pattern matching.</li>
           <li><strong>Narrowly scoped rules:</strong> Rules are designed to only catch extreme violations, defaulting to leniency.</li>
           <li><strong>Contextual checks:</strong> We verify variable scopes and imports before flagging unused logic.</li>
         </ul>
@@ -618,7 +618,7 @@ const LLM_FAQS: AccordionItem[] = [
         <p>Keeping detection strictly separate from LLM remediation provides massive benefits:</p>
         <ul className="list-disc pl-5 space-y-1.5 marker:text-white/30 text-sm">
           <li><strong>Deterministic Results:</strong> No hallucinated errors.</li>
-          <li><strong>Privacy:</strong> Code doesn't leave your machine just to be scanned.</li>
+          <li><strong>Privacy:</strong> Code doesn&apos;t leave your machine just to be scanned.</li>
           <li><strong>Speed & Cost:</strong> Scanning is instant and free.</li>
           <li><strong>Reliability:</strong> Rules are easy to test and verify.</li>
         </ul>

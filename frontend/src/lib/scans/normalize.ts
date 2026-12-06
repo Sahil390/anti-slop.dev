@@ -209,6 +209,7 @@ function normalizeCliIssue(raw: unknown, source: ScanSource): NormalizedIssueInp
   const location = isPlainObject(raw.location) ? raw.location : {};
   const filePath =
     clampString(location.file, 500) ??
+    clampString(location.filePath, 500) ??
     clampString(raw.file, 500) ??
     clampString(raw.filePath, 500);
 
@@ -246,12 +247,29 @@ function normalizeCliIssue(raw: unknown, source: ScanSource): NormalizedIssueInp
   };
 }
 
+function computeGradeFromSlopIndex(slopIndex: number): string {
+  if (slopIndex <= 10) return "A";
+  if (slopIndex <= 25) return "B";
+  if (slopIndex <= 45) return "C";
+  if (slopIndex <= 70) return "D";
+  return "F";
+}
+
 function normalizeVscodeResults(
   results: unknown[],
   source: ScanSource
-): { issues: NormalizedIssueInput[]; avgScore: number | null } {
+): {
+  issues: NormalizedIssueInput[];
+  avgScore: number | null;
+  fixableCount: number;
+  totalLines: number;
+  maxCyclomaticComplexity: number;
+} {
   const issues: NormalizedIssueInput[] = [];
   const scores: number[] = [];
+  let fixableCount = 0;
+  let totalLines = 0;
+  let maxCyclomaticComplexity = 0;
 
   for (const rawEntry of results) {
     if (!isPlainObject(rawEntry)) continue;
@@ -267,9 +285,25 @@ function normalizeVscodeResults(
       scores.push(score);
     }
 
+    const localAnalysis = isPlainObject(rawEntry.localAnalysis) ? rawEntry.localAnalysis : null;
+    const localMetrics = localAnalysis && isPlainObject(localAnalysis.metrics)
+      ? localAnalysis.metrics
+      : null;
+    if (localMetrics) {
+      fixableCount += toNonNegativeInt(localMetrics.fixableIssueCount, 0);
+      totalLines += toNonNegativeInt(localMetrics.totalLines, 0);
+      maxCyclomaticComplexity = Math.max(
+        maxCyclomaticComplexity,
+        toNonNegativeInt(localMetrics.maxCyclomaticComplexity, 0)
+      );
+    }
+
     const localIssues = Array.isArray(rawEntry.localIssues) ? rawEntry.localIssues : [];
     for (const local of localIssues) {
       if (!isPlainObject(local) || issues.length >= MAX_INGEST_ISSUES) continue;
+      if (!localMetrics && local.fix) {
+        fixableCount += 1;
+      }
       issues.push({
         source,
         rule_id: clampString(local.ruleId, 160) ?? "LOCAL-RULE",
@@ -281,7 +315,7 @@ function normalizeVscodeResults(
         column_start: local.column !== undefined ? toNonNegativeInt(local.column) : null,
         message: clampString(local.message, 2000) ?? "Local heuristic finding",
         explanation: clampString(local.explanation, 4000),
-        code_snippet: null,
+        code_snippet: clampString(local.codeSnippet, 4000),
         remediation_suggestion: clampString(local.remediationSuggestion, 2000),
       });
     }
@@ -348,7 +382,13 @@ function normalizeVscodeResults(
       ? Number((scores.reduce((sum, s) => sum + s, 0) / scores.length).toFixed(4))
       : null;
 
-  return { issues, avgScore };
+  return {
+    issues,
+    avgScore,
+    fixableCount,
+    totalLines,
+    maxCyclomaticComplexity,
+  };
 }
 
 export function normalizeIngestPayload(payload: Record<string, unknown>): NormalizedScanInput {
@@ -381,7 +421,26 @@ export function normalizeIngestPayload(payload: Record<string, unknown>): Normal
   }
 
   if (Array.isArray(payload.results)) {
-    const { issues, avgScore } = normalizeVscodeResults(payload.results, source);
+    const rawMeta = isPlainObject(payload.metadata) ? payload.metadata : {};
+    const {
+      issues,
+      avgScore,
+      fixableCount,
+      totalLines,
+      maxCyclomaticComplexity,
+    } = normalizeVscodeResults(payload.results, source);
+    const vibeScore = normalizeVibeScore(payload.vibeScore) ?? avgScore;
+    const computedSlopIndex =
+      typeof rawMeta.slopIndex === "number" && Number.isFinite(rawMeta.slopIndex)
+        ? Math.max(0, Math.min(100, Math.round(rawMeta.slopIndex)))
+        : vibeScore !== null
+          ? Math.max(0, Math.min(100, Math.round(vibeScore * 100)))
+          : 0;
+    const grade =
+      typeof rawMeta.grade === "string" && rawMeta.grade.trim()
+        ? rawMeta.grade.trim().slice(0, 4)
+        : computeGradeFromSlopIndex(computedSlopIndex);
+
     return {
       source,
       projectName,
@@ -390,10 +449,19 @@ export function normalizeIngestPayload(payload: Record<string, unknown>): Normal
       commitSha,
       totalFiles: toNonNegativeInt(payload.totalFiles, payload.results.length),
       durationMs: toNonNegativeInt(payload.durationMs, 0),
-      vibeScore: normalizeVibeScore(payload.vibeScore) ?? avgScore,
+      vibeScore,
       rawReport: null,
       metadata: {
+        ...rawMeta,
         format: "vscode-results",
+        slopIndex: computedSlopIndex,
+        grade,
+        fixableCount:
+          typeof rawMeta.fixableCount === "number" && Number.isFinite(rawMeta.fixableCount)
+            ? toNonNegativeInt(rawMeta.fixableCount, fixableCount)
+            : fixableCount,
+        ...(totalLines > 0 ? { totalLines } : {}),
+        ...(maxCyclomaticComplexity > 0 ? { maxCyclomaticComplexity } : {}),
       },
       issues,
       hasRecognizedStructure: true,
@@ -456,6 +524,13 @@ export function normalizeIngestPayload(payload: Record<string, unknown>): Normal
     prMetadata.prNumber = toPositiveLine(payload.prNumber, 1);
   }
 
+  const hasCountOverrides =
+    hasSummaryUpload ||
+    typeof payload.issueCount === "number" ||
+    typeof payload.errorCount === "number" ||
+    typeof payload.warningCount === "number" ||
+    typeof payload.infoCount === "number";
+
   return {
     source,
     projectName,
@@ -474,7 +549,7 @@ export function normalizeIngestPayload(payload: Record<string, unknown>): Normal
       ...prMetadata,
     },
     issues,
-    summaryOverrides: hasSummaryUpload
+    summaryOverrides: hasCountOverrides
       ? {
           issueCount:
             typeof payload.issueCount === "number"
@@ -493,7 +568,7 @@ export function normalizeIngestPayload(payload: Record<string, unknown>): Normal
               ? toNonNegativeInt(payload.infoCount, 0)
               : undefined,
           gatePassed:
-            typeof payload.gatePassed === "boolean" ? payload.gatePassed : undefined,
+            typeof prMetadata.gatePassed === "boolean" ? prMetadata.gatePassed : undefined,
         }
       : typeof prMetadata.gatePassed === "boolean"
         ? { gatePassed: prMetadata.gatePassed }
@@ -527,13 +602,20 @@ export function summarizeScanIssues(
   }
 
   const finalErrorCount =
-    issues.length === 0 && overrides?.errorCount !== undefined ? overrides.errorCount : errorCount;
+    (issues.length === 0 || (overrides?.issueCount !== undefined && overrides.issueCount > issues.length)) &&
+    overrides?.errorCount !== undefined
+      ? Math.max(errorCount, overrides.errorCount)
+      : errorCount;
   const finalWarningCount =
-    issues.length === 0 && overrides?.warningCount !== undefined
-      ? overrides.warningCount
+    (issues.length === 0 || (overrides?.issueCount !== undefined && overrides.issueCount > issues.length)) &&
+    overrides?.warningCount !== undefined
+      ? Math.max(warningCount, overrides.warningCount)
       : warningCount;
   const finalInfoCount =
-    issues.length === 0 && overrides?.infoCount !== undefined ? overrides.infoCount : infoCount;
+    (issues.length === 0 || (overrides?.issueCount !== undefined && overrides.issueCount > issues.length)) &&
+    overrides?.infoCount !== undefined
+      ? Math.max(infoCount, overrides.infoCount)
+      : infoCount;
   const finalIssueCount =
     overrides?.issueCount !== undefined
       ? Math.max(issues.length, overrides.issueCount)

@@ -15,7 +15,9 @@ export async function GET() {
 
   const { data, error } = await supabase
     .from("scan_runs")
-    .select("*, projects(id, name, repo_slug)")
+    .select(
+      "id, user_id, project_id, source, branch, commit_sha, total_files, duration_ms, vibe_score, issue_count, error_count, warning_count, info_count, status, metadata, created_at, projects(id, name, repo_slug)"
+    )
     .eq("user_id", user.id)
     .order("created_at", { ascending: false })
     .limit(50);
@@ -24,7 +26,7 @@ export async function GET() {
     return NextResponse.json({ error: "Failed to load scan runs" }, { status: 500 });
   }
 
-  const scans = (data ?? []) as ScanRunRecord[];
+  const scans = (data ?? []) as unknown as ScanRunRecord[];
   const slopValues = scans.map((s) => {
     const fromMeta = s.metadata?.slopIndex;
     if (typeof fromMeta === "number" && Number.isFinite(fromMeta)) {

@@ -54,7 +54,7 @@ export interface ScanRunRecord {
   warning_count: number;
   info_count: number;
   status: ScanRunStatus;
-  raw_report: string | null;
+  raw_report?: string | null;
   metadata: Record<string, unknown>;
   created_at: string;
   projects?: {

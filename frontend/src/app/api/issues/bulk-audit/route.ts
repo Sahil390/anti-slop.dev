@@ -56,7 +56,7 @@ export async function POST(request: NextRequest) {
 
   const { data: existingIssues, error: fetchError } = await supabase
     .from("scan_issues")
-    .select("id, scan_run_id, audit_status, audit_note")
+    .select("id, scan_run_id, audit_status, audit_note, audited_by, audited_at")
     .in("id", issueIds)
     .eq("user_id", user.id);
 
@@ -114,6 +114,20 @@ export async function POST(request: NextRequest) {
 
   const { error: eventError } = await supabase.from("audit_events").insert(events);
   if (eventError) {
+    await Promise.all(
+      changedIssues.map((issue) =>
+        supabase
+          .from("scan_issues")
+          .update({
+            audit_status: issue.audit_status,
+            audit_note: issue.audit_note,
+            audited_by: issue.audited_by,
+            audited_at: issue.audited_at,
+          })
+          .eq("id", issue.id)
+          .eq("user_id", user.id)
+      )
+    );
     return NextResponse.json({ error: "Failed to record audit events" }, { status: 500 });
   }
 

@@ -39,11 +39,12 @@ export default async function CliSyncPage() {
             1. Sync via AntiSlop CLI
           </h3>
           <p className="text-xs font-mono text-white/55 leading-relaxed">
-            Run the CLI with <code className="text-white">--upload</code> and your token to push scan findings directly to <code className="text-white">POST /api/scans/ingest</code>.
+            Sign in with Supabase once (<code className="text-white">antislop auth login</code>) or pass <code className="text-white">ANTISLOP_TOKEN</code> to push scans directly to <code className="text-white">POST /api/scans/ingest</code>.
           </p>
           <pre className="bg-[#0a0a0a] border border-white/10 rounded-lg p-4 text-xs font-mono text-terminal-green overflow-x-auto">
-            <code>{`export ANTISLOP_TOKEN="as_live_your_token"
-npx antislop scan . --upload --dashboard-url http://localhost:3000`}</code>
+            <code>{`npx @anti-slop/npm-package auth login
+npx @anti-slop/npm-package scan . --upload
+# or override URL: --dashboard-url https://anti-slop-dev.vercel.app`}</code>
           </pre>
         </div>
 
@@ -52,11 +53,11 @@ npx antislop scan . --upload --dashboard-url http://localhost:3000`}</code>
             2. Sync via VS Code Extension
           </h3>
           <p className="text-xs font-mono text-white/55 leading-relaxed">
-            Store your token in VS Code SecretStorage and push analyzed file findings straight to the audit queue.
+            Authenticate with the shared Supabase pipeline inside VS Code and push analyzed findings straight to your audit queue.
           </p>
           <pre className="bg-[#0a0a0a] border border-white/10 rounded-lg p-4 text-xs font-mono text-white/85 overflow-x-auto">
             <code>{`1. Open Command Palette (Ctrl+Shift+P)
-2. Run "Anti-Slop: Configure Dashboard Sync Token"
+2. Run "Anti-Slop: Sign In with Supabase"
 3. Run "Anti-Slop: Sync Results to Dashboard"`}</code>
           </pre>
         </div>

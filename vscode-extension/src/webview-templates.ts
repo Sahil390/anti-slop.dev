@@ -171,6 +171,7 @@ function renderActionButtons(filePathAttr: string, fixableCount?: number): strin
     <div class="actions">
       ${fixBtn}
       <button class="btn mono" onclick="runCommand('refactorHotspot', '${filePathAttr}')">✨ Verified AI Refactor</button>
+      <button class="btn mono" onclick="runSimple('syncToDashboard')">🔄 Sync to Dashboard</button>
     </div>`;
 }
 
@@ -181,6 +182,11 @@ function renderLocalIssueCard(issue: LocalSlopIssue, filePathAttr: string): stri
     ? `<button class="link-btn mono" onclick="jumpTo('${filePathAttr}', ${issue.line})">Line ${issue.line}:${issue.column}</button>`
     : `<span class="muted mono">Line ${issue.line}</span>`;
   const searchKey = escapeHtml(`${issue.ruleId} ${issue.message}`.toLowerCase());
+  const fixActionBtn = filePathAttr
+    ? issue.fix
+      ? `<button class="btn btn-primary mono" style="padding:5px 10px;font-size:11px;" onclick="fixIssue('${filePathAttr}', '${escapeHtml(issue.id)}')">⚡ Fix This</button>`
+      : `<button class="btn mono" style="padding:5px 10px;font-size:11px;" onclick="aiFixIssue('${filePathAttr}', '${escapeHtml(issue.ruleId)}', ${issue.line}, '${escapeHtml(issue.message)}')">✨ AI Fix</button>`
+    : '';
 
   return `
     <div class="issue-item ${sev.border}" data-sev="${escapeHtml(issue.severity)}" data-text="${searchKey}">
@@ -191,7 +197,10 @@ function renderLocalIssueCard(issue: LocalSlopIssue, filePathAttr: string): stri
           ${fixBadge}
           <span class="issue-title">${escapeHtml(issue.message)}</span>
         </div>
-        ${jumpBtn}
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+          ${jumpBtn}
+          ${fixActionBtn}
+        </div>
       </div>
       <div class="issue-desc">${escapeHtml(issue.explanation)}</div>
       <div class="issue-fix mono">→ ${escapeHtml(issue.remediationSuggestion)}</div>
@@ -200,12 +209,16 @@ function renderLocalIssueCard(issue: LocalSlopIssue, filePathAttr: string): stri
 
 function renderAiFindingCard(f: Finding, filePathAttr: string): string {
   const sev = getSeverityClasses(f.severity);
+  const startLine = f.lineRange?.start ?? 1;
   let lineLabel = '';
   if (f.lineRange && filePathAttr) {
     lineLabel = `<button class="link-btn mono" onclick="jumpTo('${filePathAttr}', ${f.lineRange.start})">Lines ${f.lineRange.start}-${f.lineRange.end}</button>`;
   } else if (f.lineRange) {
     lineLabel = `<span class="muted mono">Lines ${f.lineRange.start}-${f.lineRange.end}</span>`;
   }
+  const aiFixBtn = filePathAttr
+    ? `<button class="btn mono" style="padding:5px 10px;font-size:11px;" onclick="aiFixIssue('${filePathAttr}', '${escapeHtml(f.pattern)}', ${startLine}, '${escapeHtml(f.description)}')">✨ AI Fix</button>`
+    : '';
   const searchKey = escapeHtml(`${f.pattern} ${f.description}`.toLowerCase());
 
   return `
@@ -216,7 +229,10 @@ function renderAiFindingCard(f: Finding, filePathAttr: string): string {
           <span class="badge mono">Gemini</span>
           <span class="issue-title">${escapeHtml(f.pattern)}</span>
         </div>
-        ${lineLabel}
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+          ${lineLabel}
+          ${aiFixBtn}
+        </div>
       </div>
       <div class="issue-desc">${escapeHtml(f.description)}</div>
       <div class="issue-fix mono">→ ${escapeHtml(f.suggestion)}</div>
@@ -281,6 +297,11 @@ export function renderFileDetailsHtml(result: WebviewAnalysisData): string {
     let activeSev = 'all';
     function jumpTo(filePath, line) { vscode.postMessage({ type: 'openFile', filePath, line }); }
     function runCommand(command, filePath) { vscode.postMessage({ type: command, filePath }); }
+    function runSimple(command) { vscode.postMessage({ type: command }); }
+    function fixIssue(filePath, issueId) { vscode.postMessage({ type: 'fixSingleIssue', filePath, issueId }); }
+    function aiFixIssue(filePath, pattern, line, description) {
+      vscode.postMessage({ type: 'refactorHotspot', filePath, finding: { pattern, line, description } });
+    }
     function setFilter(sev, btn) {
       activeSev = sev;
       document.querySelectorAll('.pill').forEach(p => p.classList.remove('active'));
@@ -368,7 +389,11 @@ export function renderSkillDetailsHtml(
   const scriptHtml = `
     const vscode = acquireVsCodeApi();
     function jumpTo(filePath, line) { vscode.postMessage({ type: 'openFile', filePath, line }); }
-    function runCommand(command, filePath) { vscode.postMessage({ type: command, filePath }); }`;
+    function runCommand(command, filePath) { vscode.postMessage({ type: command, filePath }); }
+    function runSimple(command) { vscode.postMessage({ type: command }); }
+    function aiFixIssue(filePath, pattern, line, description) {
+      vscode.postMessage({ type: 'refactorHotspot', filePath, finding: { pattern, line, description } });
+    }`;
 
   return renderShell(
     'AntiSlop · Skill Audit',
@@ -384,7 +409,13 @@ function renderWorkspaceRow(r: WebviewAnalysisData): string {
   const issueCount = (r.findings?.length ?? 0) + (r.localIssues?.length ?? 0);
   const fixCount = r.localIssues?.filter((i) => Boolean(i.fix)).length ?? 0;
   const fp = escapeHtml(r.filePath || '');
-  const onClickAttr = fp ? `onclick="openFile('${fp}')"` : '';
+  const onClickAttr = fp ? `onclick="openDetails('${fp}')"` : '';
+  const fixCellBtn =
+    fp && fixCount > 0
+      ? `<button class="btn btn-primary mono" style="padding:4px 8px;font-size:11px;" onclick="event.stopPropagation(); fixFile('${fp}')">⚡ Fix (${fixCount})</button>`
+      : fp && issueCount > 0
+        ? `<button class="btn mono" style="padding:4px 8px;font-size:11px;" onclick="event.stopPropagation(); openDetails('${fp}')">Review & Fix</button>`
+        : `<span class="muted mono">Clean</span>`;
 
   return `
     <tr class="clickable-row" data-risk="${risk}" data-name="${escapeHtml(r.file.toLowerCase())}" ${onClickAttr}>
@@ -395,6 +426,7 @@ function renderWorkspaceRow(r: WebviewAnalysisData): string {
       <td><span class="badge mono ${badgeCls}">${pct}%</span></td>
       <td class="mono">${issueCount}</td>
       <td class="mono" style="color:var(--green);">${fixCount}</td>
+      <td>${fixCellBtn}</td>
       <td class="muted mono">${escapeHtml(r.timestamp.toLocaleTimeString())}</td>
     </tr>`;
 }
@@ -421,11 +453,27 @@ export function renderWorkspaceReportHtml(results: WebviewAnalysisData[]): strin
     results.length === 0
       ? '<div class="empty-state mono">No files analyzed yet. Run "Anti-Slop: Analyze Current File" or "Analyze Entire Workspace".</div>'
       : `<table>
-          <thead><tr><th>File</th><th>Slop Index</th><th>Issues</th><th>Fixable</th><th>Analyzed</th></tr></thead>
+          <thead><tr><th>File</th><th>Slop Index</th><th>Issues</th><th>Fixable</th><th>Actions</th><th>Analyzed</th></tr></thead>
           <tbody id="reportBody">${rows}</tbody>
         </table>`;
 
+  const fixAllBtn =
+    totalFixable > 0
+      ? `<button class="btn btn-primary mono" onclick="fixWorkspaceAll()">⚡ Fix All ${totalFixable} Deterministic</button>`
+      : '';
+
   const bodyHtml = `
+    <div class="card hero-card">
+      <div>
+        <div class="mono muted" style="margin-bottom:4px;">WORKSPACE AUDIT REPORT</div>
+        <h1 class="mono">${results.length} file(s) scanned</h1>
+        <div class="muted mono">Click any file row to inspect findings and apply fixes directly inside VS Code.</div>
+      </div>
+      <div class="actions">
+        ${fixAllBtn}
+        <button class="btn mono" onclick="syncToDashboard()">🔄 Sync to Dashboard</button>
+      </div>
+    </div>
     <div class="grid-4">
       <div class="stat-card"><div class="stat-label mono">Avg Slop Index</div><div class="stat-value mono ${getScoreTheme(avgScore).textClass}">${(avgScore * 100).toFixed(0)}%</div></div>
       <div class="stat-card"><div class="stat-label mono">High Risk (≥70%)</div><div class="stat-value mono" style="color:var(--red);">${highRisk}</div></div>
@@ -452,6 +500,10 @@ export function renderWorkspaceReportHtml(results: WebviewAnalysisData[]): strin
     const vscode = acquireVsCodeApi();
     let activeRisk = 'all';
     function openFile(filePath) { vscode.postMessage({ type: 'openFile', filePath, line: 1 }); }
+    function openDetails(filePath) { vscode.postMessage({ type: 'openDetails', filePath }); }
+    function fixFile(filePath) { vscode.postMessage({ type: 'fixDeterministic', filePath }); }
+    function fixWorkspaceAll() { vscode.postMessage({ type: 'fixWorkspaceAll' }); }
+    function syncToDashboard() { vscode.postMessage({ type: 'syncToDashboard' }); }
     function setRisk(risk, btn) {
       activeRisk = risk;
       document.querySelectorAll('.pill').forEach(p => p.classList.remove('active'));

@@ -1,6 +1,5 @@
 import Navbar from "@/components/Navbar";
 import Footer from "@/components/Footer";
-import KineticCenterBuild from "@/components/ui/smoothui/kinetic-center-build";
 
 export const metadata = {
   title: "About | AntiSlop.dev",

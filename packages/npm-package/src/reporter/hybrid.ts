@@ -675,7 +675,14 @@ export const AI_COPY_PRESERVATION_INSTRUCTIONS =
  */
 export function redactCredentials(text: string): string {
   return String(text)
-    .replace(/\b(?:AIza[0-9A-Za-z_-]{10,}|as_live_[0-9A-Za-z_-]+|ghp_[0-9A-Za-z]+|sk-[0-9A-Za-z_-]{12,})\b/g, '[REDACTED_KEY]')
+    .replace(
+      /\b(?:AIza[0-9A-Za-z_-]{10,}|as_live_[0-9A-Za-z_-]+|ghp_[0-9A-Za-z]+|sk-[0-9A-Za-z_-]{12,}|sb_(?:publishable|secret)_[0-9A-Za-z_-]+)\b/g,
+      '[REDACTED_KEY]'
+    )
+    .replace(
+      /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g,
+      '[REDACTED_JWT]'
+    )
     .replace(/(Bearer\s+)[A-Za-z0-9._-]+/gi, '$1[REDACTED]')
     .replace(
       /(\b[A-Za-z0-9_]*(?:API_?KEY|TOKEN|SECRET|PASSWORD)\b\s*[=:]\s*)(["']?)[^\s"';,]+\2/gi,

@@ -31,6 +31,29 @@ export async function createServerSupabaseClient() {
 }
 
 /**
+ * Server-only Supabase client scoped to an explicit Supabase user Bearer JWT.
+ * Enforces Row Level Security via the user's own JWT.
+ */
+export function createUserTokenSupabaseClient(accessToken: string) {
+  const config = getSupabasePublicConfig();
+  if (!config) {
+    return null;
+  }
+
+  return createClient(config.url, config.anonKey, {
+    global: {
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+      },
+    },
+    auth: {
+      persistSession: false,
+      autoRefreshToken: false,
+    },
+  });
+}
+
+/**
  * Server-only Supabase admin client backed by SUPABASE_SECRET_KEY.
  * Only use inside trusted Route Handlers / Server Actions (e.g. token verification).
  */

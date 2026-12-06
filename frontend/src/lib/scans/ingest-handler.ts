@@ -1,5 +1,9 @@
 import { NextResponse, type NextRequest } from "next/server";
-import { createAdminSupabaseClient, createServerSupabaseClient } from "@/lib/supabase/server";
+import {
+  createAdminSupabaseClient,
+  createServerSupabaseClient,
+  createUserTokenSupabaseClient,
+} from "@/lib/supabase/server";
 import { authenticateBearerToken } from "@/lib/supabase/tokens";
 import {
   normalizeIngestPayload,
@@ -43,31 +47,58 @@ export async function handleScanIngestPost(request: NextRequest) {
   let dbClient;
 
   if (authHeader) {
-    const tokenAuth = await authenticateBearerToken(authHeader);
-    if (tokenAuth.status === "misconfigured") {
-      return NextResponse.json(
-        { error: "Server Supabase configuration is incomplete" },
-        { status: 503 }
-      );
-    }
-    if (tokenAuth.status === "unauthorized") {
-      return NextResponse.json(
-        { error: "Invalid or revoked API token" },
-        { status: 401 }
-      );
+    if (!authHeader.startsWith("Bearer ")) {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 
-    const admin = createAdminSupabaseClient();
-    if (!admin) {
-      return NextResponse.json(
-        { error: "Server Supabase configuration is incomplete" },
-        { status: 503 }
-      );
-    }
+    const rawBearer = authHeader.slice("Bearer ".length).trim();
+    if (rawBearer.startsWith("as_live_")) {
+      const tokenAuth = await authenticateBearerToken(authHeader);
+      if (tokenAuth.status === "misconfigured") {
+        return NextResponse.json(
+          { error: "Server Supabase configuration is incomplete" },
+          { status: 503 }
+        );
+      }
+      if (tokenAuth.status === "unauthorized") {
+        return NextResponse.json(
+          { error: "Invalid or revoked API token" },
+          { status: 401 }
+        );
+      }
 
-    userId = tokenAuth.userId;
-    boundProjectId = tokenAuth.projectId;
-    dbClient = admin;
+      const admin = createAdminSupabaseClient();
+      if (!admin) {
+        return NextResponse.json(
+          { error: "Server Supabase configuration is incomplete" },
+          { status: 503 }
+        );
+      }
+
+      userId = tokenAuth.userId;
+      boundProjectId = tokenAuth.projectId;
+      dbClient = admin;
+    } else {
+      const tokenClient = createUserTokenSupabaseClient(rawBearer);
+      if (!tokenClient) {
+        return NextResponse.json(
+          { error: "Supabase is not configured" },
+          { status: 503 }
+        );
+      }
+      const {
+        data: { user },
+        error,
+      } = await tokenClient.auth.getUser(rawBearer);
+      if (error || !user) {
+        return NextResponse.json(
+          { error: "Invalid or expired Supabase session token" },
+          { status: 401 }
+        );
+      }
+      userId = user.id;
+      dbClient = tokenClient;
+    }
   } else {
     const supabase = await createServerSupabaseClient();
     if (!supabase) {
@@ -120,13 +151,20 @@ export async function handleScanIngestPost(request: NextRequest) {
   } else {
     const { data: existingProject } = await dbClient
       .from("projects")
-      .select("id")
+      .select("id, repo_slug")
       .eq("user_id", userId)
       .eq("name", normalized.projectName)
       .maybeSingle();
 
     if (existingProject) {
       projectId = existingProject.id;
+      if (!existingProject.repo_slug && normalized.repoSlug) {
+        await dbClient
+          .from("projects")
+          .update({ repo_slug: normalized.repoSlug })
+          .eq("id", existingProject.id)
+          .eq("user_id", userId);
+      }
     } else {
       const { data: createdProject, error: projectError } = await dbClient
         .from("projects")

@@ -15,6 +15,7 @@ import {
   formatGroupedFindingForAi,
   groupHybridFindings,
   readCodeSnippetLines,
+  redactCredentials,
   type CliStageSummary,
   type GroupedHybridFinding,
   type GroupedHybridReport,
@@ -226,16 +227,16 @@ function renderValidationSection(validation?: CodeValidationReport): string {
                     <div class="val-diag-head">
                       ${d.code ? `<span class="badge mono badge-amber">${escapeHtml(d.code)}</span>` : ''}
                       ${loc ? `<span class="mono muted">${escapeHtml(loc)}</span>` : ''}
-                      <span>${escapeHtml(d.plainEnglish)}</span>
+                      <span>${escapeHtml(redactCredentials(d.plainEnglish))}</span>
                     </div>
-                    <div class="muted mono val-orig">Original: ${escapeHtml(d.originalMessage)}</div>
-                    <div class="issue-fix mono">→ ${escapeHtml(d.suggestion)}</div>
+                    <div class="muted mono val-orig">Original: ${escapeHtml(redactCredentials(d.originalMessage))}</div>
+                    <div class="issue-fix mono">→ ${escapeHtml(redactCredentials(d.suggestion))}</div>
                   </div>`;
               })
               .join('');
 
-            const stdoutText = truncateStream(res.stdout);
-            const stderrText = truncateStream(res.stderr);
+            const stdoutText = redactCredentials(truncateStream(res.stdout));
+            const stderrText = redactCredentials(truncateStream(res.stderr));
             const streamBlocks = [
               stdoutText
                 ? `<details class="stream-block"><summary class="mono muted">stdout (${res.stdout.length} chars)</summary><pre class="snippet mono">${escapeHtml(stdoutText)}</pre></details>`

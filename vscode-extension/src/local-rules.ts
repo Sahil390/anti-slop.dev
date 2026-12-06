@@ -12,6 +12,7 @@ export interface LocalSlopIssue {
   column: number;
   endLine?: number;
   endColumn?: number;
+  codeSnippet?: string;
   remediationSuggestion: string;
   fix?: TextEdit;
 }
@@ -73,6 +74,7 @@ export function runLocalAnalysis(
           column: issue.location.column,
           endLine: issue.location.endLine,
           endColumn: issue.location.endColumn,
+          codeSnippet: issue.codeSnippet,
           remediationSuggestion:
             issue.remediationSuggestion || 'Address this static analysis finding.',
           fix: issue.fix,

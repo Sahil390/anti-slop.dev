@@ -1,5 +1,6 @@
 import * as vscode from 'vscode';
 import * as path from 'path';
+import { execFileSync } from 'child_process';
 import { GeminiService, cleanApiKey } from './gemini-client';
 import { SkillManager, SkillAnalysisResult, SkillResult, Finding } from './skills';
 import {
@@ -20,18 +21,50 @@ import {
     PipelineItem,
     TreeAnalysisResult
 } from './tree-provider';
+import {
+    configureManualSyncToken,
+    getConfiguredDashboardUrl,
+    resolveDashboardBearerToken,
+    showSupabaseAuthStatus,
+    signInWithSupabaseInteractive,
+    signOutSupabaseExtension
+} from './supabase-auth';
 
-const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
-function validateDashboardUrl(rawUrl: string): string {
-    const parsed = new URL(rawUrl.trim());
-    const isHttps = parsed.protocol === 'https:';
-    const isLocalHttp = parsed.protocol === 'http:' && LOCAL_HOSTS.has(parsed.hostname);
-    if (!isHttps && !isLocalHttp) {
-        throw new Error('antiSlop.dashboardUrl must use HTTPS (http:// is allowed only for localhost/127.0.0.1).');
+function readGitValue(cwd: string | undefined, args: string[]): string | undefined {
+    if (!cwd) return undefined;
+    try {
+        const out = execFileSync('git', args, {
+            cwd,
+            encoding: 'utf-8',
+            stdio: ['ignore', 'pipe', 'ignore']
+        }).trim();
+        return out || undefined;
+    } catch {
+        return undefined;
     }
-    return parsed.origin + parsed.pathname.replace(/\/+$/, '');
+}
+
+function parseRepoSlug(remoteUrl: string | undefined): string | undefined {
+    if (!remoteUrl) return undefined;
+    const trimmed = remoteUrl.trim().replace(/\.git$/i, '');
+    const sshMatch = trimmed.match(/^[^@]+@[^:]+:(.+)$/);
+    if (sshMatch?.[1]) return sshMatch[1];
+    try {
+        const parsed = new URL(trimmed);
+        return parsed.pathname.replace(/^\/+/, '') || undefined;
+    } catch {
+        return undefined;
+    }
+}
+
+function computeGradeFromSlopIndex(slopIndex: number): 'A' | 'B' | 'C' | 'D' | 'F' {
+    if (slopIndex <= 10) return 'A';
+    if (slopIndex <= 25) return 'B';
+    if (slopIndex <= 45) return 'C';
+    if (slopIndex <= 70) return 'D';
+    return 'F';
 }
 
 interface AnalysisResult {
@@ -72,6 +105,9 @@ export class AntiSlopAnalyzer {
     private pipelines: PipelineItem[] = [];
     private outputChannel: vscode.OutputChannel;
     private diagnosticCollection: vscode.DiagnosticCollection;
+    private activeDetailsPanel: vscode.WebviewPanel | undefined;
+    private activeDetailsFilePath: string | undefined;
+    private activeReportPanel: vscode.WebviewPanel | undefined;
     public resultsTreeProvider: ResultsTreeProvider;
     public pipelinesTreeProvider: PipelinesTreeProvider;
     public refactorContentProvider: VerifiedRefactorProvider;
@@ -256,8 +292,10 @@ export class AntiSlopAnalyzer {
     async analyzeFile(
         fileUri: vscode.Uri,
         forceUnified: boolean = true,
-        localOnly: boolean = false
+        localOnly: boolean = false,
+        options?: { skipAutoSync?: boolean; silentSync?: boolean }
     ): Promise<void> {
+        const scanStartedAt = Date.now();
         const document = await vscode.workspace.openTextDocument(fileUri);
         const code = document.getText();
         const fileName = path.basename(fileUri.fsPath);
@@ -412,6 +450,18 @@ Respond in JSON format:
                         }
                     });
                 }
+
+                if (!options?.skipAutoSync && !options?.silentSync) {
+                    this.showResultDetails(extendedResult);
+                }
+
+                if (!options?.skipAutoSync) {
+                    await this.autoSyncIfAuthenticated({
+                        targetResults: [extendedResult],
+                        durationMs: Date.now() - scanStartedAt,
+                        silent: Boolean(options?.silentSync)
+                    });
+                }
             } catch (err: any) {
                 const msg = err?.message || String(err);
                 this.outputChannel.appendLine(`Error analyzing ${fileName}: ${msg}`);
@@ -427,6 +477,7 @@ Respond in JSON format:
         const hasKey = await this.ensureApiKey();
         if (!hasKey) return;
 
+        const scanStartedAt = Date.now();
         const document = await vscode.workspace.openTextDocument(fileUri);
         const code = document.getText();
         const fileName = path.basename(fileUri.fsPath);
@@ -461,6 +512,7 @@ Respond in JSON format:
                 this.results.set(fileUri.fsPath, extendedResult);
                 this.updateDiagnostics(fileUri, findings, []);
                 this.resultsTreeProvider.refresh(this.convertToTreeResults());
+                this.showSkillResultDetails(skillResult, fileUri.fsPath);
 
                 vscode.window.showInformationMessage(
                     `Multi-skill analysis complete for ${fileName}. Score: ${(skillResult.overallScore * 100).toFixed(0)}%`,
@@ -469,6 +521,11 @@ Respond in JSON format:
                     if (sel === 'Show Details') {
                         this.showSkillResultDetails(skillResult, fileUri.fsPath);
                     }
+                });
+
+                await this.autoSyncIfAuthenticated({
+                    targetResults: [extendedResult],
+                    durationMs: Date.now() - scanStartedAt
                 });
             } catch (err: any) {
                 vscode.window.showErrorMessage(`Multi-skill analysis error: ${err?.message || err}`);
@@ -545,13 +602,27 @@ Respond in JSON format:
      * ONLY on files flagged with AST hotspots or high complexity.
      */
     async analyzeWorkspace(): Promise<void> {
+        const workspaceStartedAt = Date.now();
         const config = vscode.workspace.getConfiguration('antiSlop');
-        const excludePatterns = config.get<string[]>('excludePatterns') || [];
+        const configuredExcludes = config.get<string[]>('excludePatterns') || [];
+        const excludePatterns = Array.from(
+            new Set([
+                ...configuredExcludes,
+                '**/node_modules/**',
+                '**/dist/**',
+                '**/build/**',
+                '**/.next/**',
+                '**/.turbo/**',
+                '**/.vercel/**',
+                '**/.git/**'
+            ])
+        );
         const pacingMs = config.get<number>('freeTierRateLimitPacingMs', 4000);
 
         const files = await vscode.workspace.findFiles(
             '**/*.{ts,js,tsx,jsx,py,java,cpp,c,go,rs}',
-            `{${excludePatterns.join(',')}}`
+            `{${excludePatterns.join(',')}}`,
+            1500
         );
 
         if (files.length === 0) {
@@ -561,40 +632,61 @@ Respond in JSON format:
 
         // Stage 1: Instant deterministic local AST triage across all workspace files
         const hotspots: vscode.Uri[] = [];
-        for (const file of files) {
-            try {
-                const doc = await vscode.workspace.openTextDocument(file);
-                const code = doc.getText();
-                const fileName = path.basename(file.fsPath);
-                const localAnalysis = runLocalAnalysis(code, fileName, file.fsPath);
-                const score = localAnalysis.score.slopIndex / 100;
-                const localIssues = localAnalysis.issues;
+        await vscode.window.withProgress(
+            {
+                location: vscode.ProgressLocation.Notification,
+                title: `Anti-Slop: Scanning ${files.length} workspace file(s)...`,
+                cancellable: false
+            },
+            async (progress) => {
+                for (let idx = 0; idx < files.length; idx++) {
+                    const file = files[idx];
+                    try {
+                        const doc = await vscode.workspace.openTextDocument(file);
+                        const code = doc.getText();
+                        if (code.length > 512_000) continue;
+                        const fileName = path.basename(file.fsPath);
+                        const localAnalysis = runLocalAnalysis(code, fileName, file.fsPath);
+                        const score = localAnalysis.score.slopIndex / 100;
+                        const localIssues = localAnalysis.issues;
 
-                const extendedResult: ExtendedAnalysisResult = {
-                    file: fileName,
-                    filePath: file.fsPath,
-                    score,
-                    patterns: localIssues.map(i => `[${i.ruleId}] ${i.message}`),
-                    suggestions: localIssues.map(i => i.remediationSuggestion),
-                    timestamp: new Date(),
-                    findings: [],
-                    localIssues,
-                    localAnalysis
-                };
-                this.results.set(file.fsPath, extendedResult);
-                this.updateDiagnostics(file, [], localIssues);
+                        const extendedResult: ExtendedAnalysisResult = {
+                            file: fileName,
+                            filePath: file.fsPath,
+                            score,
+                            patterns: localIssues.map(i => `[${i.ruleId}] ${i.message}`),
+                            suggestions: localIssues.map(i => i.remediationSuggestion),
+                            timestamp: new Date(),
+                            findings: [],
+                            localIssues,
+                            localAnalysis
+                        };
+                        this.results.set(file.fsPath, extendedResult);
+                        this.updateDiagnostics(file, [], localIssues);
 
-                if (localIssues.length > 0 || localAnalysis.score.slopIndex >= 20) {
-                    hotspots.push(file);
+                        if (localIssues.length > 0 || localAnalysis.score.slopIndex >= 20) {
+                            hotspots.push(file);
+                        }
+                    } catch (err: any) {
+                        this.outputChannel.appendLine(`Local AST skip ${file.fsPath}: ${err?.message || err}`);
+                    }
+                    if (idx % 20 === 0) {
+                        progress.report({
+                            message: `${idx + 1}/${files.length}`,
+                            increment: (20 / files.length) * 100
+                        });
+                    }
                 }
-            } catch (err: any) {
-                this.outputChannel.appendLine(`Local AST skip ${file.fsPath}: ${err?.message || err}`);
             }
-        }
+        );
         this.resultsTreeProvider.refresh(this.convertToTreeResults());
 
         const { key } = await this.geminiService.getApiKey();
         if (!key || hotspots.length === 0) {
+            this.showReport();
+            await this.autoSyncIfAuthenticated({
+                durationMs: Date.now() - workspaceStartedAt
+            });
             vscode.window.showInformationMessage(
                 `Local AST scan complete for ${files.length} file(s): ${hotspots.length} hotspot file(s) found (0 API calls).`,
                 'Show Report'
@@ -610,7 +702,13 @@ Respond in JSON format:
             'Keep Local AST Results Only'
         );
 
-        if (proceed !== 'Audit Hotspots with Gemini') return;
+        if (proceed !== 'Audit Hotspots with Gemini') {
+            this.showReport();
+            await this.autoSyncIfAuthenticated({
+                durationMs: Date.now() - workspaceStartedAt
+            });
+            return;
+        }
 
         await vscode.window.withProgress({
             location: vscode.ProgressLocation.Notification,
@@ -631,7 +729,7 @@ Respond in JSON format:
                 });
 
                 try {
-                    await this.analyzeFile(file, true, false);
+                    await this.analyzeFile(file, true, false, { skipAutoSync: true });
                     analyzed++;
                 } catch (error: any) {
                     this.outputChannel.appendLine(`Skipped ${file.fsPath}: ${error?.message || error}`);
@@ -641,6 +739,11 @@ Respond in JSON format:
                     await new Promise(resolve => setTimeout(resolve, pacingMs));
                 }
             }
+
+            this.showReport();
+            await this.autoSyncIfAuthenticated({
+                durationMs: Date.now() - workspaceStartedAt
+            });
 
             vscode.window.showInformationMessage(
                 `Workspace audit complete! Scanned ${files.length} locally, AI-audited ${analyzed}/${hotspots.length} hotspot(s).`,
@@ -656,7 +759,7 @@ Respond in JSON format:
     /**
      * Apply all deterministic AST fixes in the active document with zero AI calls.
      */
-    async fixDeterministic(fileUri: vscode.Uri): Promise<void> {
+    async fixDeterministic(fileUri: vscode.Uri, options?: { skipSync?: boolean }): Promise<number> {
         const document = await vscode.workspace.openTextDocument(fileUri);
         const code = document.getText();
         const fileName = path.basename(fileUri.fsPath);
@@ -664,8 +767,10 @@ Respond in JSON format:
         const { updatedSource, appliedCount } = applyDeterministicFixes(code, analysis.issues);
 
         if (appliedCount === 0 || updatedSource === code) {
-            vscode.window.showInformationMessage(`No deterministic auto-fixes available in ${fileName}.`);
-            return;
+            if (!options?.skipSync) {
+                vscode.window.showInformationMessage(`No deterministic auto-fixes available in ${fileName}.`);
+            }
+            return 0;
         }
 
         const edit = new vscode.WorkspaceEdit();
@@ -677,17 +782,96 @@ Respond in JSON format:
         await vscode.workspace.applyEdit(edit);
         await document.save();
 
-        vscode.window.showInformationMessage(
-            `✅ Applied ${appliedCount} deterministic fix(es) in ${fileName} (0 AI calls).`
+        if (!options?.skipSync) {
+            vscode.window.showInformationMessage(
+                `✅ Applied ${appliedCount} deterministic fix(es) in ${fileName} (0 AI calls).`
+            );
+        }
+        await this.analyzeFile(fileUri, true, true, { skipAutoSync: options?.skipSync, silentSync: true });
+        this.refreshOpenPanels(fileUri.fsPath);
+        return appliedCount;
+    }
+
+    async fixSingleIssue(fileUri: vscode.Uri, issueId: string): Promise<void> {
+        const document = await vscode.workspace.openTextDocument(fileUri);
+        const code = document.getText();
+        const fileName = path.basename(fileUri.fsPath);
+        const cachedIssue = this.results.get(fileUri.fsPath)?.localIssues?.find((i) => i.id === issueId);
+        const freshAnalysis = runLocalAnalysis(code, fileName, fileUri.fsPath);
+        const target =
+            freshAnalysis.issues.find((i) => i.id === issueId && i.fix) ??
+            (cachedIssue
+                ? freshAnalysis.issues.find(
+                    (i) => i.ruleId === cachedIssue.ruleId && i.line === cachedIssue.line && i.fix
+                )
+                : undefined);
+
+        if (!target?.fix) {
+            vscode.window.showInformationMessage('No deterministic edit found for this issue (try AI Fix instead).');
+            return;
+        }
+
+        const edit = new vscode.WorkspaceEdit();
+        edit.replace(
+            fileUri,
+            new vscode.Range(
+                document.positionAt(target.fix.start),
+                document.positionAt(target.fix.end)
+            ),
+            target.fix.replacement
         );
-        await this.analyzeFile(fileUri, true, true);
+        await vscode.workspace.applyEdit(edit);
+        await document.save();
+
+        vscode.window.showInformationMessage(`✅ Fixed [${target.ruleId}] in ${fileName}.`);
+        await this.analyzeFile(fileUri, true, true, { silentSync: true });
+        this.refreshOpenPanels(fileUri.fsPath);
+    }
+
+    async fixWorkspaceAll(): Promise<void> {
+        const startedAt = Date.now();
+        const fixableFiles = Array.from(this.results.values()).filter((r) =>
+            Boolean(r.filePath && r.localIssues?.some((i) => Boolean(i.fix)))
+        );
+
+        if (fixableFiles.length === 0) {
+            vscode.window.showInformationMessage('No deterministic fixes available across scanned files.');
+            return;
+        }
+
+        let totalApplied = 0;
+        let filesUpdated = 0;
+        for (const entry of fixableFiles) {
+            if (!entry.filePath) continue;
+            const applied = await this.fixDeterministic(vscode.Uri.file(entry.filePath), {
+                skipSync: true
+            });
+            if (applied > 0) {
+                totalApplied += applied;
+                filesUpdated += 1;
+            }
+        }
+
+        this.refreshOpenPanels();
+        if (totalApplied > 0) {
+            await this.autoSyncIfAuthenticated({
+                durationMs: Date.now() - startedAt,
+                silent: true
+            });
+            vscode.window.showInformationMessage(
+                `✅ Applied ${totalApplied} deterministic fix(es) across ${filesUpdated} file(s) and refreshed report.`
+            );
+        }
     }
 
     /**
-     * Generate an AI refactor proposal for flagged AST hotspots, verify it with the
-     * deterministic AST engine, and preview side-by-side in a VS Code diff editor.
+     * Generate an AI refactor proposal for flagged AST and/or semantic findings,
+     * verify it with the deterministic AST engine, preview diff, and allow one-click apply.
      */
-    async refactorHotspot(fileUri: vscode.Uri): Promise<void> {
+    async refactorHotspot(
+        fileUri: vscode.Uri,
+        specificFinding?: { pattern?: string; line?: number; description?: string }
+    ): Promise<void> {
         const hasKey = await this.ensureApiKey();
         if (!hasKey) return;
 
@@ -695,17 +879,32 @@ Respond in JSON format:
         const code = document.getText();
         const fileName = path.basename(fileUri.fsPath);
         const beforeAnalysis = runLocalAnalysis(code, fileName, fileUri.fsPath);
+        const existingResult = this.results.get(fileUri.fsPath);
+        const storedAiFindings = existingResult?.findings ?? [];
 
-        if (beforeAnalysis.issues.length === 0) {
+        const issueItems: string[] = [];
+        if (specificFinding?.pattern) {
+            issueItems.push(
+                `- [Target Finding] Line ${specificFinding.line ?? 1}: ${specificFinding.pattern} -> ${specificFinding.description ?? ''}`
+            );
+        } else {
+            for (const i of beforeAnalysis.issues) {
+                issueItems.push(`- [${i.ruleId}] Line ${i.line}: ${i.message} -> ${i.remediationSuggestion}`);
+            }
+            for (const f of storedAiFindings) {
+                const lineText = f.lineRange ? `Line ${f.lineRange.start}` : 'File';
+                issueItems.push(`- [${f.severity.toUpperCase()} · ${f.pattern}] ${lineText}: ${f.description} -> ${f.suggestion}`);
+            }
+        }
+
+        if (issueItems.length === 0) {
             vscode.window.showInformationMessage(
-                `${fileName} has Slop Index ${beforeAnalysis.score.slopIndex}/100 and 0 AST issues — no AI refactor needed.`
+                `${fileName} has Slop Index ${beforeAnalysis.score.slopIndex}/100 and 0 flagged issues — no AI refactor needed.`
             );
             return;
         }
 
-        const issueList = beforeAnalysis.issues
-            .map((i) => `- [${i.ruleId}] Line ${i.line}: ${i.message} -> ${i.remediationSuggestion}`)
-            .join('\n');
+        const issueList = issueItems.join('\n');
 
         await vscode.window.withProgress({
             location: vscode.ProgressLocation.Notification,
@@ -713,10 +912,10 @@ Respond in JSON format:
             cancellable: false
         }, async () => {
             try {
-                const prompt = `You are a senior software engineer fixing concrete static analysis findings.
+                const prompt = `You are a senior software engineer fixing concrete code quality and static analysis findings.
 File: ${fileName}
 
-Static analysis findings to resolve (Slop Index before: ${beforeAnalysis.score.slopIndex}/100):
+Findings to resolve (AST Slop Index before: ${beforeAnalysis.score.slopIndex}/100):
 ${issueList}
 
 Original code:
@@ -762,9 +961,27 @@ Return ONLY valid JSON:
                     `Anti-Slop Verified Refactor (${beforeAnalysis.score.slopIndex} → ${afterAnalysis.score.slopIndex}): ${fileName}`
                 );
 
-                vscode.window.showInformationMessage(
-                    `Verified Refactor: Slop Index ${beforeAnalysis.score.slopIndex} → ${afterAnalysis.score.slopIndex} (${beforeAnalysis.issues.length} → ${afterAnalysis.issues.length} AST issues). ${parsed.summary || ''}`
+                const action = await vscode.window.showInformationMessage(
+                    `Verified Refactor: Slop Index ${beforeAnalysis.score.slopIndex} → ${afterAnalysis.score.slopIndex} (${beforeAnalysis.issues.length} → ${afterAnalysis.issues.length} AST issues). ${parsed.summary || ''}`,
+                    'Apply Verified Refactor',
+                    'Keep Preview Only'
                 );
+
+                if (action === 'Apply Verified Refactor') {
+                    const latestDoc = await vscode.workspace.openTextDocument(fileUri);
+                    const applyEdit = new vscode.WorkspaceEdit();
+                    const fullRange = new vscode.Range(
+                        latestDoc.positionAt(0),
+                        latestDoc.positionAt(latestDoc.getText().length)
+                    );
+                    applyEdit.replace(fileUri, fullRange, parsed.refactoredCode);
+                    await vscode.workspace.applyEdit(applyEdit);
+                    await latestDoc.save();
+
+                    vscode.window.showInformationMessage(`✅ Applied verified refactor to ${fileName}.`);
+                    await this.analyzeFile(fileUri, true, true, { silentSync: true });
+                    this.refreshOpenPanels(fileUri.fsPath);
+                }
             } catch (err: any) {
                 vscode.window.showErrorMessage(`Verified AI refactor failed: ${err?.message || err}`);
             }
@@ -854,9 +1071,38 @@ Return ONLY valid JSON:
         return treeMap;
     }
 
+    private refreshOpenPanels(updatedFilePath?: string): void {
+        if (this.activeReportPanel) {
+            this.activeReportPanel.webview.html = renderWorkspaceReportHtml(
+                Array.from(this.results.values())
+            );
+        }
+        if (
+            this.activeDetailsPanel &&
+            this.activeDetailsFilePath &&
+            (!updatedFilePath || updatedFilePath === this.activeDetailsFilePath)
+        ) {
+            const refreshed = this.results.get(this.activeDetailsFilePath);
+            if (refreshed) {
+                this.activeDetailsPanel.webview.html = renderFileDetailsHtml(refreshed);
+            }
+        }
+    }
+
     private attachWebviewMessageHandler(panel: vscode.WebviewPanel): void {
         panel.webview.onDidReceiveMessage(async (msg) => {
-            if (!msg || !msg.filePath) return;
+            if (!msg || !msg.type) return;
+
+            if (msg.type === 'fixWorkspaceAll') {
+                await this.fixWorkspaceAll();
+                return;
+            }
+            if (msg.type === 'syncToDashboard') {
+                await this.syncToDashboard();
+                return;
+            }
+
+            if (!msg.filePath) return;
             const uri = vscode.Uri.file(msg.filePath);
 
             if (msg.type === 'openFile') {
@@ -866,25 +1112,46 @@ Return ONLY valid JSON:
                 const pos = new vscode.Position(line, 0);
                 editor.selection = new vscode.Selection(pos, pos);
                 editor.revealRange(new vscode.Range(pos, pos), vscode.TextEditorRevealType.InCenter);
+            } else if (msg.type === 'openDetails') {
+                const entry = this.results.get(uri.fsPath);
+                if (entry) {
+                    this.showResultDetails(entry);
+                } else {
+                    await this.analyzeFile(uri, true, true);
+                }
             } else if (msg.type === 'fixDeterministic') {
                 await this.fixDeterministic(uri);
-                const refreshed = this.results.get(uri.fsPath);
-                if (refreshed) {
-                    panel.webview.html = renderFileDetailsHtml(refreshed);
-                }
+            } else if (msg.type === 'fixSingleIssue' && typeof msg.issueId === 'string') {
+                await this.fixSingleIssue(uri, msg.issueId);
             } else if (msg.type === 'refactorHotspot') {
-                await this.refactorHotspot(uri);
+                await this.refactorHotspot(uri, msg.finding);
             }
         });
     }
 
     showResultDetails(result: ExtendedAnalysisResult): void {
+        if (this.activeDetailsPanel) {
+            this.activeDetailsPanel.title = `AntiSlop Review: ${result.file}`;
+            this.activeDetailsFilePath = result.filePath;
+            this.activeDetailsPanel.webview.html = renderFileDetailsHtml(result);
+            this.activeDetailsPanel.reveal(vscode.ViewColumn.Two, true);
+            return;
+        }
+
         const panel = vscode.window.createWebviewPanel(
             'antiSlopDetails',
             `AntiSlop Review: ${result.file}`,
             vscode.ViewColumn.Two,
-            {}
+            { enableScripts: true }
         );
+        this.activeDetailsPanel = panel;
+        this.activeDetailsFilePath = result.filePath;
+        panel.onDidDispose(() => {
+            if (this.activeDetailsPanel === panel) {
+                this.activeDetailsPanel = undefined;
+                this.activeDetailsFilePath = undefined;
+            }
+        });
         panel.webview.html = renderFileDetailsHtml(result);
         this.attachWebviewMessageHandler(panel);
     }
@@ -901,12 +1168,26 @@ Return ONLY valid JSON:
     }
 
     showReport(): void {
+        if (this.activeReportPanel) {
+            this.activeReportPanel.webview.html = renderWorkspaceReportHtml(
+                Array.from(this.results.values())
+            );
+            this.activeReportPanel.reveal(vscode.ViewColumn.Two, true);
+            return;
+        }
+
         const panel = vscode.window.createWebviewPanel(
             'antiSlopReport',
             'AntiSlop Workspace Report',
             vscode.ViewColumn.Two,
             { enableScripts: true }
         );
+        this.activeReportPanel = panel;
+        panel.onDidDispose(() => {
+            if (this.activeReportPanel === panel) {
+                this.activeReportPanel = undefined;
+            }
+        });
         panel.webview.html = renderWorkspaceReportHtml(Array.from(this.results.values()));
         this.attachWebviewMessageHandler(panel);
     }
@@ -953,93 +1234,230 @@ Return ONLY valid JSON:
     }
 
     async configureDashboardToken(): Promise<string | undefined> {
-        const token = await vscode.window.showInputBox({
-            prompt: 'Enter your Anti-Slop Dashboard sync token (as_live_...)',
-            placeHolder: 'as_live_...',
-            password: true,
-            ignoreFocusOut: true
-        });
-
-        if (!token || !token.trim()) {
-            return undefined;
-        }
-
-        const trimmed = token.trim();
-        await this.context.secrets.store('antislop.dashboardToken', trimmed);
-        vscode.window.showInformationMessage('Anti-Slop Dashboard sync token saved securely.');
-        return trimmed;
+        return configureManualSyncToken(this.context);
     }
 
-    async syncToDashboard(): Promise<void> {
-        const results = Array.from(this.results.values());
+    async signInWithSupabase(): Promise<string | undefined> {
+        return signInWithSupabaseInteractive(this.context);
+    }
+
+    async showAuthStatus(): Promise<void> {
+        await showSupabaseAuthStatus(this.context);
+    }
+
+    async signOutSupabase(): Promise<void> {
+        await signOutSupabaseExtension(this.context);
+    }
+
+    private async autoSyncIfAuthenticated(options?: {
+        targetResults?: ExtendedAnalysisResult[];
+        durationMs?: number;
+        silent?: boolean;
+    }): Promise<void> {
+        const config = vscode.workspace.getConfiguration('antiSlop');
+        if (!config.get<boolean>('autoSyncToDashboard', true)) {
+            return;
+        }
+        const token = await resolveDashboardBearerToken(this.context);
+        if (!token) {
+            return;
+        }
+        await this.syncToDashboard({
+            targetResults: options?.targetResults,
+            durationMs: options?.durationMs,
+            silent: options?.silent ?? false,
+            tokenOverride: token
+        });
+    }
+
+    async syncToDashboard(options?: {
+        targetResults?: ExtendedAnalysisResult[];
+        durationMs?: number;
+        silent?: boolean;
+        tokenOverride?: string;
+    }): Promise<void> {
+        const results = options?.targetResults ?? Array.from(this.results.values());
         if (results.length === 0) {
-            vscode.window.showWarningMessage(
-                'No Anti-Slop analysis results to sync. Run "Anti-Slop: Analyze Current File" or "Analyze Entire Workspace" first.'
-            );
+            if (!options?.silent) {
+                vscode.window.showWarningMessage(
+                    'No Anti-Slop analysis results to sync. Run "Anti-Slop: Analyze Current File" or "Analyze Entire Workspace" first.'
+                );
+            }
             return;
         }
 
-        let token = await this.context.secrets.get('antislop.dashboardToken');
+        let token = options?.tokenOverride ?? (await resolveDashboardBearerToken(this.context));
         if (!token) {
             const action = await vscode.window.showWarningMessage(
-                'Configure an Anti-Slop Dashboard sync token (as_live_...) before syncing.',
+                'Sign in with Supabase (or configure a sync token) before syncing results.',
+                'Sign In with Supabase',
                 'Configure Token'
             );
-            if (action !== 'Configure Token') {
-                return;
+            if (action === 'Sign In with Supabase') {
+                token = (await this.signInWithSupabase()) ?? null;
+            } else if (action === 'Configure Token') {
+                token = (await this.configureDashboardToken()) ?? null;
             }
-            token = await this.configureDashboardToken();
             if (!token) {
                 return;
             }
         }
 
-        const config = vscode.workspace.getConfiguration('antiSlop');
         let dashboardUrl: string;
         try {
-            dashboardUrl = validateDashboardUrl(config.get<string>('dashboardUrl') || 'http://localhost:3000');
+            dashboardUrl = getConfiguredDashboardUrl();
         } catch (err: unknown) {
             const msg = err instanceof Error ? err.message : String(err);
             vscode.window.showErrorMessage(msg);
             return;
         }
         const workspaceFolder = vscode.workspace.workspaceFolders?.[0];
-        const projectName = workspaceFolder?.name || 'vscode-workspace';
+        const workspaceRoot = workspaceFolder?.uri.fsPath;
+        const gitRoot = readGitValue(workspaceRoot, ['rev-parse', '--show-toplevel']);
+        const repoRoot = gitRoot || workspaceRoot;
+        const projectName = workspaceFolder?.name || (repoRoot ? path.basename(repoRoot) : 'vscode-workspace');
+        const branch = readGitValue(workspaceRoot, ['rev-parse', '--abbrev-ref', 'HEAD']) ?? 'main';
+        const commitSha = readGitValue(workspaceRoot, ['rev-parse', '--short', 'HEAD']);
+        const repoSlug = parseRepoSlug(readGitValue(workspaceRoot, ['remote', 'get-url', 'origin']));
 
-        await vscode.window.withProgress(
-            {
-                location: vscode.ProgressLocation.Notification,
-                title: 'Syncing Anti-Slop results to dashboard...',
-                cancellable: false
-            },
-            async () => {
-                try {
-                    const response = await fetch(`${dashboardUrl}/api/scans/ingest`, {
-                        method: 'POST',
-                        headers: {
-                            'Content-Type': 'application/json',
-                            Authorization: `Bearer ${token}`
-                        },
-                        body: JSON.stringify({
-                            source: 'vscode',
-                            projectName,
-                            totalFiles: results.length,
-                            results
-                        }),
-                        signal: AbortSignal.timeout(15_000)
-                    });
-
-                    const payload = (await response.json().catch(() => ({}))) as {
-                        scanRunId?: string;
-                        issueCount?: number;
-                        error?: string;
-                    };
-
-                    if (!response.ok || !payload.scanRunId || !UUID_REGEX.test(payload.scanRunId)) {
-                        throw new Error(payload.error || `HTTP ${response.status}`);
+        const sanitizedResults = results.map((entry) => {
+            const rawPath = entry.filePath || entry.file;
+            const relPath = repoRoot && path.isAbsolute(rawPath)
+                ? (path.relative(repoRoot, rawPath) || path.basename(rawPath)).replace(/\\/g, '/')
+                : rawPath.replace(/\\/g, '/');
+            const hasSkillResults = Boolean(entry.skillResults?.results?.length);
+            return {
+                file: entry.file,
+                filePath: relPath,
+                score: entry.score,
+                findings: hasSkillResults ? undefined : entry.findings,
+                skillResults: entry.skillResults,
+                localIssues: entry.localIssues?.map((issue) => ({
+                    ...issue,
+                    codeSnippet: issue.codeSnippet?.slice(0, 600)
+                })),
+                localAnalysis: entry.localAnalysis
+                    ? {
+                        score: entry.localAnalysis.score,
+                        metrics: entry.localAnalysis.metrics,
+                        engine: entry.localAnalysis.engine
                     }
+                    : undefined
+            };
+        });
 
-                    const reportUrl = `${dashboardUrl}/dashboard/reports/${payload.scanRunId}`;
+        const avgScore = results.length > 0
+            ? Number((results.reduce((sum, r) => sum + (Number.isFinite(r.score) ? r.score : 0), 0) / results.length).toFixed(4))
+            : 0;
+        const slopIndex = Math.max(0, Math.min(100, Math.round(avgScore * 100)));
+        const fixableCount = results.reduce(
+            (sum, r) => sum + (r.localAnalysis?.metrics?.fixableIssueCount ?? r.localIssues?.filter((i) => Boolean(i.fix)).length ?? 0),
+            0
+        );
+        const totalLines = results.reduce(
+            (sum, r) => sum + (r.localAnalysis?.metrics?.totalLines ?? 0),
+            0
+        );
+        const maxCyclomaticComplexity = results.reduce(
+            (max, r) => Math.max(max, r.localAnalysis?.metrics?.maxCyclomaticComplexity ?? 0),
+            0
+        );
+
+        const prioritized = [...sanitizedResults].sort((a, b) => {
+            const aCount = (a.localIssues?.length ?? 0) + (a.findings?.length ?? 0);
+            const bCount = (b.localIssues?.length ?? 0) + (b.findings?.length ?? 0);
+            return bCount - aCount;
+        });
+
+        const buildBody = (entries: typeof sanitizedResults) =>
+            JSON.stringify({
+                source: 'vscode',
+                projectName,
+                ...(repoSlug ? { repoSlug } : {}),
+                branch,
+                commitSha,
+                totalFiles: results.length,
+                durationMs: options?.durationMs ?? 0,
+                vibeScore: avgScore,
+                metadata: {
+                    format: 'vscode-results',
+                    slopIndex,
+                    grade: computeGradeFromSlopIndex(slopIndex),
+                    fixableCount,
+                    totalLines,
+                    maxCyclomaticComplexity
+                },
+                results: entries
+            });
+
+        let boundedResults = prioritized;
+        let serializedBody = buildBody(boundedResults);
+        if (Buffer.byteLength(serializedBody, 'utf8') > 900_000) {
+            boundedResults = boundedResults.map((entry) => ({
+                ...entry,
+                localAnalysis: undefined,
+                localIssues: entry.localIssues?.map((issue) => ({
+                    ...issue,
+                    codeSnippet: undefined
+                }))
+            }));
+            serializedBody = buildBody(boundedResults);
+            while (
+                Buffer.byteLength(serializedBody, 'utf8') > 900_000 &&
+                boundedResults.length > 1
+            ) {
+                boundedResults = boundedResults.slice(0, Math.floor(boundedResults.length * 0.75));
+                serializedBody = buildBody(boundedResults);
+            }
+        }
+
+        const runUpload = async () => {
+            try {
+                const response = await fetch(`${dashboardUrl}/api/scans/ingest`, {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        Authorization: `Bearer ${token}`
+                    },
+                    body: serializedBody,
+                    signal: AbortSignal.timeout(15_000)
+                });
+
+                const payload = (await response.json().catch(() => ({}))) as {
+                    scanRunId?: string;
+                    issueCount?: number;
+                    error?: string;
+                };
+
+                if (response.status === 401) {
+                    const retry = await vscode.window.showErrorMessage(
+                        'Dashboard session or sync token was rejected or revoked.',
+                        'Sign In with Supabase',
+                        'Reconfigure Token'
+                    );
+                    if (retry === 'Sign In with Supabase') {
+                        await this.signInWithSupabase();
+                    } else if (retry === 'Reconfigure Token') {
+                        await this.configureDashboardToken();
+                    }
+                    return;
+                }
+
+                if (!response.ok || !payload.scanRunId || !UUID_REGEX.test(payload.scanRunId)) {
+                    throw new Error(payload.error || `HTTP ${response.status}`);
+                }
+
+                const reportUrl = `${dashboardUrl}/dashboard/reports/${payload.scanRunId}`;
+                this.outputChannel.appendLine(
+                    `[Sync] Pushed ${payload.issueCount ?? 0} finding(s) across ${results.length} file(s) -> ${reportUrl}`
+                );
+
+                if (options?.silent) {
+                    vscode.window.setStatusBarMessage(
+                        `$(cloud-upload) Anti-Slop synced ${payload.issueCount ?? 0} finding(s)`,
+                        5000
+                    );
+                } else {
                     const selection = await vscode.window.showInformationMessage(
                         `Synced ${payload.issueCount ?? 0} finding(s) across ${results.length} file(s) to Anti-Slop Audit Queue.`,
                         'Open Audit Report'
@@ -1047,11 +1465,26 @@ Return ONLY valid JSON:
                     if (selection === 'Open Audit Report') {
                         await vscode.env.openExternal(vscode.Uri.parse(reportUrl));
                     }
-                } catch (err: unknown) {
-                    const msg = err instanceof Error ? err.message : String(err);
-                    vscode.window.showErrorMessage(`Dashboard sync failed: ${msg}`);
                 }
+            } catch (err: unknown) {
+                const msg = err instanceof Error ? err.message : String(err);
+                this.outputChannel.appendLine(`[Sync Error] ${msg}`);
+                vscode.window.showErrorMessage(`Dashboard sync failed: ${msg}`);
             }
+        };
+
+        if (options?.silent) {
+            await runUpload();
+            return;
+        }
+
+        await vscode.window.withProgress(
+            {
+                location: vscode.ProgressLocation.Notification,
+                title: 'Syncing Anti-Slop results to dashboard...',
+                cancellable: false
+            },
+            runUpload
         );
     }
 }
@@ -1176,6 +1609,15 @@ export function activate(context: vscode.ExtensionContext) {
             }
             await analyzer.refactorHotspot(editor.document.uri);
         }),
+        vscode.commands.registerCommand('anti-slop.signIn', async () => {
+            await analyzer.signInWithSupabase();
+        }),
+        vscode.commands.registerCommand('anti-slop.authStatus', async () => {
+            await analyzer.showAuthStatus();
+        }),
+        vscode.commands.registerCommand('anti-slop.signOut', async () => {
+            await analyzer.signOutSupabase();
+        }),
         vscode.commands.registerCommand('anti-slop.configureDashboardToken', async () => {
             await analyzer.configureDashboardToken();
         }),
@@ -1189,7 +1631,7 @@ export function activate(context: vscode.ExtensionContext) {
         vscode.workspace.onDidSaveTextDocument(async (document) => {
             const config = vscode.workspace.getConfiguration('antiSlop');
             if (config.get<boolean>('autoAnalyzeOnSave')) {
-                await analyzer.analyzeFile(document.uri, true, true);
+                await analyzer.analyzeFile(document.uri, true, true, { silentSync: true });
             }
         })
     );
