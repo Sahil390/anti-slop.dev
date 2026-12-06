@@ -66,7 +66,7 @@ export default function Hero() {
               className="relative z-10 flex items-center gap-2 md:gap-3 group scale-100 hover:scale-[1.02] transition-all duration-300"
             >
               {/* Left Side: White Button Capsule (Wider & Centered) */}
-              <div className="flex items-center justify-center gap-3 h-14 md:h-16 w-[220px] md:w-[280px] bg-[#F5F5F4] group-hover:bg-white text-[#0A0A0B] rounded-full font-mono font-bold text-sm md:text-base transition-all duration-300 shadow-[0_0_15px_rgba(255,255,255,0.05)] group-hover:shadow-[0_0_25px_rgba(255,255,255,0.15)]">
+              <div className="flex items-center justify-center gap-3 h-14 md:h-16 w-[220px] md:w-[280px] bg-[#F5F5F4] group-hover:bg-white text-[#0A0A0B] rounded-full font-mono font-bold text-sm md:text-base transition-colors duration-300">
                 <Terminal className="w-5 h-5 opacity-90 group-hover:opacity-100 transition-opacity" />
                 <span className="uppercase tracking-widest mt-0.5">Start_Now</span>
               </div>
@@ -121,7 +121,7 @@ export default function Hero() {
             <span className="text-[#F5F5F4]">
               Anti-Slop
             </span>
-            <span className="text-terminal-green ml-1 font-mono text-5xl md:text-[4rem] lg:text-[6rem] opacity-90 drop-shadow-[0_0_15px_rgba(57,255,136,0.3)]">
+            <span className="text-terminal-green ml-1 font-mono text-5xl md:text-[4rem] lg:text-[6rem] opacity-90">
               .dev
             </span>
           </motion.div>

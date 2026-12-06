@@ -111,12 +111,8 @@ export default function TerminalIntro({ onComplete, forceShow = false }: Termina
           className="fixed inset-0 z-[100] flex flex-col items-center justify-center bg-[#070709] text-foreground font-mono overflow-hidden select-none px-6"
           onClick={finishIntro}
         >
-          {/* Cybernetic Background Ambience */}
-          <div className="absolute inset-0 bg-[radial-gradient(circle_at_50%_40%,rgba(57,255,136,0.14),transparent_65%)] pointer-events-none" />
-          <div className="absolute inset-0 bg-[linear-gradient(to_right,#1f1f2220_1px,transparent_1px),linear-gradient(to_bottom,#1f1f2220_1px,transparent_1px)] bg-[size:4rem_4rem] [mask-image:radial-gradient(ellipse_70%_60%_at_50%_50%,#000_60%,transparent_100%)] pointer-events-none" />
-
-          {/* CRT Scanline */}
-          <div className="pointer-events-none absolute inset-0 bg-[linear-gradient(rgba(18,16,16,0)_50%,rgba(0,0,0,0.2)_50%)] bg-[length:100%_4px] opacity-30 z-10" />
+          {/* Terminal Grid Background */}
+          <div className="absolute inset-0 bg-blueprint-grid pointer-events-none" />
 
           {/* Center Kinetic Hero Container */}
           <div
@@ -128,7 +124,7 @@ export default function TerminalIntro({ onComplete, forceShow = false }: Termina
               initial={{ opacity: 0, y: -10 }}
               animate={{ opacity: 1, y: 0 }}
               transition={{ duration: 0.3 }}
-              className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full border border-white/10 bg-white/5 backdrop-blur-md text-xs font-mono text-muted-foreground mb-8 shadow-lg"
+              className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full border border-white/10 bg-[#121214] text-xs font-mono text-muted-foreground mb-8"
             >
               <Terminal className="w-3.5 h-3.5 text-terminal-green" />
               <span>antislop-core://boot_sequence</span>
@@ -140,11 +136,11 @@ export default function TerminalIntro({ onComplete, forceShow = false }: Termina
               <KineticCenterBuild
                 phrases={INTRO_PHRASES}
                 interval={1800}
-                className="font-heading font-black text-3xl sm:text-5xl md:text-6xl lg:text-7xl tracking-tight text-white drop-shadow-[0_0_25px_rgba(255,255,255,0.2)]"
+                className="font-heading font-black text-3xl sm:text-5xl md:text-6xl lg:text-7xl tracking-tight text-white"
               />
             </div>
 
-            {/* Glowing Cybernetic Loading Bar */}
+            {/* Terminal Loading Bar */}
             <div className="w-full max-w-md flex flex-col gap-2.5">
               <div className="flex items-center justify-between text-xs font-mono text-muted-foreground">
                 <span className="flex items-center gap-1.5 text-terminal-green/90">
@@ -155,9 +151,9 @@ export default function TerminalIntro({ onComplete, forceShow = false }: Termina
               </div>
 
               {/* Progress Track */}
-              <div className="w-full h-2 bg-[#141418] rounded-full overflow-hidden border border-white/10 p-0.5 shadow-[inset_0_1px_3px_rgba(0,0,0,0.6)]">
+              <div className="w-full h-2 bg-[#141418] rounded-full overflow-hidden border border-white/10 p-0.5">
                 <motion.div
-                  className="h-full bg-gradient-to-r from-emerald-500 via-terminal-green to-[#5aff9d] rounded-full shadow-[0_0_14px_#39FF88]"
+                  className="h-full bg-terminal-green rounded-full"
                   style={{ width: `${progress}%` }}
                 />
               </div>

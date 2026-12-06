@@ -176,7 +176,7 @@ export default function SwotAnalysis() {
 
       <div className="max-w-5xl mx-auto relative">
         {/* Terminal Window Frame */}
-        <div className="rounded-2xl border border-white/10 bg-[#0C0C0E] shadow-2xl overflow-hidden backdrop-blur-sm">
+        <div className="rounded-2xl border border-white/10 bg-[#0C0C0E] shadow-2xl overflow-hidden">
           
           {/* Top Window Bar with Controls & Tabs */}
           <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between border-b border-white/10 px-4 py-3 bg-[#121214] gap-3">

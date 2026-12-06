@@ -81,6 +81,14 @@
       {
         "command": "anti-slop.refactorHotspot",
         "title": "Anti-Slop: Verified AI Refactor Preview"
+      },
+      {
+        "command": "anti-slop.configureDashboardToken",
+        "title": "Anti-Slop: Configure Dashboard Sync Token"
+      },
+      {
+        "command": "anti-slop.syncToDashboard",
+        "title": "Anti-Slop: Sync Results to Dashboard"
       }
     ],
     "configuration": {
@@ -151,6 +159,13 @@
           ],
           "description": "Glob patterns to exclude from analysis",
           "order": 8
+        },
+        "antiSlop.dashboardUrl": {
+          "type": "string",
+          "scope": "application",
+          "default": "http://localhost:3000",
+          "description": "Anti-Slop Audit Dashboard base URL for syncing VS Code analysis results",
+          "order": 9
         }
       }
     },

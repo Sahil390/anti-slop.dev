@@ -16,11 +16,8 @@ export default function InstallRow() {
 
   return (
     <section className="w-full py-12 md:py-16 px-6 flex flex-col items-center justify-center z-10 relative" id="install">
-      {/* Compact Glassmorphic Installation Card */}
-      <div className="relative max-w-4xl w-full rounded-2xl border border-white/10 bg-[#0C0C0F]/80 backdrop-blur-xl p-8 sm:p-10 overflow-hidden shadow-2xl">
-        {/* Subtle Ambient Top Accent Glow */}
-        <div className="absolute top-0 inset-x-0 h-[1px] bg-gradient-to-r from-transparent via-terminal-green/40 to-transparent" />
-        <div className="absolute -top-24 left-1/2 -translate-x-1/2 w-96 h-32 bg-terminal-green/10 rounded-full blur-3xl pointer-events-none" />
+      {/* Compact Matte Installation Card */}
+      <div className="relative max-w-4xl w-full rounded-2xl border border-white/10 bg-[#0C0C0F] p-8 sm:p-10 overflow-hidden shadow-2xl">
 
         <div className="flex flex-col lg:flex-row items-center justify-between gap-8 relative z-10">
           
@@ -50,7 +47,7 @@ export default function InstallRow() {
               href="https://marketplace.visualstudio.com"
               target="_blank"
               rel="noopener noreferrer"
-              className="group relative flex items-center justify-center gap-3 px-6 h-12 w-full sm:w-auto rounded-xl bg-foreground text-background font-semibold text-sm transition-all duration-200 hover:bg-white hover:shadow-[0_0_20px_rgba(255,255,255,0.2)]"
+              className="group relative flex items-center justify-center gap-3 px-6 h-12 w-full sm:w-auto rounded-xl bg-foreground text-background font-semibold text-sm transition-colors duration-200 hover:bg-white"
               whileHover={{ scale: 1.02 }}
               whileTap={{ scale: 0.98 }}
             >

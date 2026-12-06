@@ -2,7 +2,6 @@
 
 import { useState, useEffect } from "react";
 import { motion, AnimatePresence } from "framer-motion";
-import { ChevronLeft, ChevronRight, Terminal } from "lucide-react";
 
 const slides = [
   {
@@ -94,9 +93,6 @@ export default function ShowcaseCarousel() {
         
         {/* Carousel Container */}
         <div className="relative w-full h-[450px] md:h-[500px] flex items-center justify-center perspective-[1000px]">
-          {/* Ambient glow behind active card */}
-          <div className="absolute w-[60%] h-[60%] bg-terminal-green/5 blur-[120px] pointer-events-none -z-10 rounded-full" />
-
           <AnimatePresence initial={false}>
             {slides.map((slide, i) => {
               const isActive = i === currentIndex;
@@ -157,7 +153,7 @@ export default function ShowcaseCarousel() {
                   }}
                 >
                   {/* Card Body */}
-                  <div className={`w-full h-full flex flex-col bg-[#0f0f13] border ${isActive ? 'border-white/15' : 'border-white/5'} rounded-2xl shadow-2xl overflow-hidden backdrop-blur-xl transition-colors cursor-pointer`}>
+                  <div className={`w-full h-full flex flex-col bg-[#0f0f13] border ${isActive ? 'border-white/15' : 'border-white/5'} rounded-2xl shadow-2xl overflow-hidden transition-colors cursor-pointer`}>
                     
                     {/* Fake Mac Titlebar */}
                     <div className="flex items-center justify-between px-4 py-3 bg-[#111] border-b border-white/10 shrink-0">

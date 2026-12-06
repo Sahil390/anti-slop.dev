@@ -153,7 +153,7 @@ export default function FolderDocs() {
               {/* Folder Body */}
               <div 
                 className={`w-full bg-black rounded-b-xl rounded-t-sm pt-12 pb-16 px-12 transition-all duration-500
-                  ${isActive ? 'border-2 border-white shadow-[0_0_50px_rgba(255,255,255,0.05)]' : 'border border-white/30'}
+                  ${isActive ? 'border-2 border-white' : 'border border-white/30'}
                 `}
                 style={{
                   minHeight: '400px'

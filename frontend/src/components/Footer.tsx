@@ -3,7 +3,7 @@ import { siGithub, siX, siDiscord } from "simple-icons";
 
 export default function Footer() {
   return (
-    <footer className="border-t border-white/10 bg-background/50 backdrop-blur-md mt-12 md:mt-16">
+    <footer className="relative z-10 border-t border-white/10 bg-background mt-12 md:mt-16">
       <div className="max-w-7xl mx-auto px-6 py-12 lg:py-16">
         <div className="grid grid-cols-1 md:grid-cols-4 gap-12 lg:gap-8">
           
@@ -14,7 +14,7 @@ export default function Footer() {
               <span className="inline-block w-2 h-[1em] bg-muted-foreground ml-1 align-middle animate-pulse" />
             </div>
             <br />
-            <Link href="/" className="flex items-center gap-3 mb-6 inline-flex">
+            <Link href="/" className="inline-flex items-center gap-3 mb-6">
               <div className="w-8 h-8 rounded-full bg-foreground flex items-center justify-center text-background font-mono text-sm font-bold">
                 {">_"}
               </div>
@@ -73,7 +73,7 @@ export default function Footer() {
 
       {/* Massive Watermark - Edge to Edge */}
       <div className="w-full relative flex justify-center overflow-hidden pointer-events-auto select-none mt-0">
-        <div className="text-[18vw] md:text-[19vw] lg:text-[20vw] font-black leading-none text-transparent bg-clip-text bg-gradient-to-b from-white/[0.07] to-transparent transition-colors duration-700 ease-out hover:from-white/[0.15] cursor-default">
+        <div className="text-[18vw] md:text-[19vw] lg:text-[20vw] font-black leading-none text-white/[0.05] transition-colors duration-300 ease-out hover:text-white/[0.1] cursor-default">
           AntiSlop
         </div>
       </div>

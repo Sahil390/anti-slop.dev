@@ -59,7 +59,6 @@ const SHARED_SHADCN_CSS = `
   .brand-dot { width: 8px; height: 8px; border-radius: 999px; background: var(--green); box-shadow: 0 0 10px var(--green); }
   .card { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); padding: 20px; box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35); }
   .hero-card { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 20px; position: relative; overflow: hidden; }
-  .hero-card::after { content: ""; position: absolute; top: -60px; right: -60px; width: 180px; height: 180px; border-radius: 999px; background: radial-gradient(circle, rgba(57, 255, 136, 0.14), transparent 70%); pointer-events: none; }
   h1 { margin: 0 0 6px 0; font-size: 22px; font-weight: 700; letter-spacing: -0.02em; color: var(--fg); }
   h2 { margin: 0 0 14px 0; font-size: 15px; font-weight: 600; color: var(--fg); display: flex; align-items: center; justify-content: space-between; }
   .muted { color: var(--muted); font-size: 13px; }

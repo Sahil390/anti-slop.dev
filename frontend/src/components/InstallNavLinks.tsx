@@ -43,7 +43,7 @@ export default function InstallNavLinks() {
             return (
               <div key={item.id} className="relative">
                 {isActive && (
-                  <div className="absolute -left-[17px] top-0 h-full w-[2px] bg-terminal-green shadow-[0_0_8px_rgba(39,201,63,0.5)]"></div>
+                  <div className="absolute -left-[17px] top-0 h-full w-[2px] bg-terminal-green"></div>
                 )}
                 <a
                   href={`#${item.id}`}

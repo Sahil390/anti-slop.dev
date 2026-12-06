@@ -6,10 +6,7 @@ export default function DocsLayout({ children }: { children: React.ReactNode }) 
   return (
     <div className="relative flex min-h-screen flex-col bg-[#0a0a0a] selection:bg-terminal-green/20 selection:text-terminal-green">
       {/* Subtle Blueprint Grid Background */}
-      <div className="absolute inset-0 z-0 pointer-events-none" style={{ 
-        backgroundImage: 'radial-gradient(circle at 1px 1px, rgba(255,255,255,0.05) 1px, transparent 0)', 
-        backgroundSize: '24px 24px' 
-      }}></div>
+      <div className="absolute inset-0 z-0 pointer-events-none bg-blueprint-grid"></div>
       
       <div className="z-10 relative flex flex-col min-h-screen">
         <Navbar />

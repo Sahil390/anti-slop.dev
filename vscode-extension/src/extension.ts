@@ -21,6 +21,19 @@ import {
     TreeAnalysisResult
 } from './tree-provider';
 
+const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+function validateDashboardUrl(rawUrl: string): string {
+    const parsed = new URL(rawUrl.trim());
+    const isHttps = parsed.protocol === 'https:';
+    const isLocalHttp = parsed.protocol === 'http:' && LOCAL_HOSTS.has(parsed.hostname);
+    if (!isHttps && !isLocalHttp) {
+        throw new Error('antiSlop.dashboardUrl must use HTTPS (http:// is allowed only for localhost/127.0.0.1).');
+    }
+    return parsed.origin + parsed.pathname.replace(/\/+$/, '');
+}
+
 interface AnalysisResult {
     file: string;
     filePath?: string;
@@ -870,7 +883,7 @@ Return ONLY valid JSON:
             'antiSlopDetails',
             `AntiSlop Review: ${result.file}`,
             vscode.ViewColumn.Two,
-            { enableScripts: true }
+            {}
         );
         panel.webview.html = renderFileDetailsHtml(result);
         this.attachWebviewMessageHandler(panel);
@@ -937,6 +950,109 @@ Return ONLY valid JSON:
 
     private savePipelines(): void {
         this.context.globalState.update('pipelines', this.pipelines);
+    }
+
+    async configureDashboardToken(): Promise<string | undefined> {
+        const token = await vscode.window.showInputBox({
+            prompt: 'Enter your Anti-Slop Dashboard sync token (as_live_...)',
+            placeHolder: 'as_live_...',
+            password: true,
+            ignoreFocusOut: true
+        });
+
+        if (!token || !token.trim()) {
+            return undefined;
+        }
+
+        const trimmed = token.trim();
+        await this.context.secrets.store('antislop.dashboardToken', trimmed);
+        vscode.window.showInformationMessage('Anti-Slop Dashboard sync token saved securely.');
+        return trimmed;
+    }
+
+    async syncToDashboard(): Promise<void> {
+        const results = Array.from(this.results.values());
+        if (results.length === 0) {
+            vscode.window.showWarningMessage(
+                'No Anti-Slop analysis results to sync. Run "Anti-Slop: Analyze Current File" or "Analyze Entire Workspace" first.'
+            );
+            return;
+        }
+
+        let token = await this.context.secrets.get('antislop.dashboardToken');
+        if (!token) {
+            const action = await vscode.window.showWarningMessage(
+                'Configure an Anti-Slop Dashboard sync token (as_live_...) before syncing.',
+                'Configure Token'
+            );
+            if (action !== 'Configure Token') {
+                return;
+            }
+            token = await this.configureDashboardToken();
+            if (!token) {
+                return;
+            }
+        }
+
+        const config = vscode.workspace.getConfiguration('antiSlop');
+        let dashboardUrl: string;
+        try {
+            dashboardUrl = validateDashboardUrl(config.get<string>('dashboardUrl') || 'http://localhost:3000');
+        } catch (err: unknown) {
+            const msg = err instanceof Error ? err.message : String(err);
+            vscode.window.showErrorMessage(msg);
+            return;
+        }
+        const workspaceFolder = vscode.workspace.workspaceFolders?.[0];
+        const projectName = workspaceFolder?.name || 'vscode-workspace';
+
+        await vscode.window.withProgress(
+            {
+                location: vscode.ProgressLocation.Notification,
+                title: 'Syncing Anti-Slop results to dashboard...',
+                cancellable: false
+            },
+            async () => {
+                try {
+                    const response = await fetch(`${dashboardUrl}/api/scans/ingest`, {
+                        method: 'POST',
+                        headers: {
+                            'Content-Type': 'application/json',
+                            Authorization: `Bearer ${token}`
+                        },
+                        body: JSON.stringify({
+                            source: 'vscode',
+                            projectName,
+                            totalFiles: results.length,
+                            results
+                        }),
+                        signal: AbortSignal.timeout(15_000)
+                    });
+
+                    const payload = (await response.json().catch(() => ({}))) as {
+                        scanRunId?: string;
+                        issueCount?: number;
+                        error?: string;
+                    };
+
+                    if (!response.ok || !payload.scanRunId || !UUID_REGEX.test(payload.scanRunId)) {
+                        throw new Error(payload.error || `HTTP ${response.status}`);
+                    }
+
+                    const reportUrl = `${dashboardUrl}/dashboard/reports/${payload.scanRunId}`;
+                    const selection = await vscode.window.showInformationMessage(
+                        `Synced ${payload.issueCount ?? 0} finding(s) across ${results.length} file(s) to Anti-Slop Audit Queue.`,
+                        'Open Audit Report'
+                    );
+                    if (selection === 'Open Audit Report') {
+                        await vscode.env.openExternal(vscode.Uri.parse(reportUrl));
+                    }
+                } catch (err: unknown) {
+                    const msg = err instanceof Error ? err.message : String(err);
+                    vscode.window.showErrorMessage(`Dashboard sync failed: ${msg}`);
+                }
+            }
+        );
     }
 }
 
@@ -1059,6 +1175,12 @@ export function activate(context: vscode.ExtensionContext) {
                 return;
             }
             await analyzer.refactorHotspot(editor.document.uri);
+        }),
+        vscode.commands.registerCommand('anti-slop.configureDashboardToken', async () => {
+            await analyzer.configureDashboardToken();
+        }),
+        vscode.commands.registerCommand('anti-slop.syncToDashboard', async () => {
+            await analyzer.syncToDashboard();
         })
     );
 

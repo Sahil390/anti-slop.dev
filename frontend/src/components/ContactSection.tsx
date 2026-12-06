@@ -92,10 +92,7 @@ export default function ContactSection() {
             transition={{ duration: 0.6, delay: 0.2, ease: "easeOut" }}
             className="relative"
           >
-            {/* Ambient Glow */}
-            <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[80%] h-[80%] bg-terminal-green/10 blur-[100px] rounded-full pointer-events-none opacity-50" />
-            
-            <div className="relative bg-[#0A0A0B]/80 backdrop-blur-xl rounded-2xl border border-white/10 p-8 md:p-12 shadow-2xl">
+            <div className="relative bg-[#0A0A0B] rounded-2xl border border-white/10 p-8 md:p-12 shadow-2xl">
               <h3 className="text-2xl font-heading font-bold text-white mb-8 tracking-wide uppercase">
                 Contact Form
               </h3>

@@ -27,11 +27,10 @@ export default function Navbar() {
   return (
     <motion.header
       className="fixed top-0 left-0 right-0 z-50 transition-colors duration-300"
-      initial={{ backgroundColor: "rgba(10, 10, 11, 0)", backdropFilter: "blur(0px)" }}
+      initial={{ backgroundColor: "rgba(10, 10, 11, 0)" }}
       animate={{ 
-        backgroundColor: isScrolled ? "rgba(10, 10, 11, 0.8)" : "rgba(10, 10, 11, 0)",
-        backdropFilter: isScrolled ? "blur(12px)" : "blur(0px)",
-        borderBottom: isScrolled ? "1px solid rgba(255, 255, 255, 0.05)" : "1px solid rgba(255, 255, 255, 0)"
+        backgroundColor: isScrolled ? "rgba(10, 10, 11, 0.96)" : "rgba(10, 10, 11, 0)",
+        borderBottom: isScrolled ? "1px solid rgba(255, 255, 255, 0.08)" : "1px solid rgba(255, 255, 255, 0)"
       }}
     >
       <div className="max-w-7xl mx-auto px-6 h-20 flex items-center justify-between">
@@ -86,7 +85,7 @@ export default function Navbar() {
       {/* Mobile Nav Overlay */}
       {mobileMenuOpen && (
         <motion.div 
-          className="fixed inset-0 bg-background/95 backdrop-blur-md z-40 md:hidden flex flex-col items-center justify-center gap-8"
+          className="fixed inset-0 bg-background z-40 md:hidden flex flex-col items-center justify-center gap-8"
           initial={{ opacity: 0, y: -20 }}
           animate={{ opacity: 1, y: 0 }}
           exit={{ opacity: 0, y: -20 }}

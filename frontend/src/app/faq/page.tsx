@@ -65,7 +65,7 @@ const FaqNavLinks = () => {
             return (
               <div key={item.id} className="relative">
                 {isActive && (
-                  <div className="absolute -left-[17px] top-0 h-full w-[2px] bg-terminal-green shadow-[0_0_8px_rgba(39,201,63,0.5)]"></div>
+                  <div className="absolute -left-[17px] top-0 h-full w-[2px] bg-terminal-green"></div>
                 )}
                 <a
                   href={`#${item.id}`}
@@ -753,10 +753,7 @@ export default function FaqPage() {
   return (
     <div className="relative flex min-h-screen flex-col bg-[#0a0a0a] selection:bg-terminal-green/20 selection:text-terminal-green">
       {/* Subtle Blueprint Grid Background */}
-      <div className="absolute inset-0 z-0 pointer-events-none" style={{ 
-        backgroundImage: 'radial-gradient(circle at 1px 1px, rgba(255,255,255,0.05) 1px, transparent 0)', 
-        backgroundSize: '24px 24px' 
-      }}></div>
+      <div className="absolute inset-0 z-0 pointer-events-none bg-blueprint-grid"></div>
       
       <div className="z-10 relative flex flex-col min-h-screen">
         <Navbar />

@@ -48,7 +48,7 @@ export default function AboutSection() {
             <div className="hidden md:flex flex-col mt-8 w-72 cursor-default select-none">
               <div className="flex items-center justify-between w-full mb-1">
                 <div className="flex items-center gap-2 font-mono text-[10px] uppercase tracking-widest text-muted-foreground">
-                  <span className="w-1.5 h-1.5 rounded-full bg-terminal-green animate-pulse shadow-[0_0_5px_#39FF88]" />
+                  <span className="w-1.5 h-1.5 rounded-full bg-terminal-green animate-pulse" />
                   <span>AST_SCANNER_V2</span>
                 </div>
                 <span className="font-mono text-[10px] text-terminal-green">ACTIVE</span>
@@ -56,7 +56,7 @@ export default function AboutSection() {
               
               <div className="font-mono text-sm tracking-widest whitespace-pre my-1">
                 <span className="text-white/30">[</span>
-                <span className="text-terminal-green drop-shadow-[0_0_5px_rgba(57,255,136,0.4)]">{asciiBarFilled}</span>
+                <span className="text-terminal-green">{asciiBarFilled}</span>
                 <span className="text-white/20">{asciiBarEmpty}</span>
                 <span className="text-white/30">]</span> <span className="text-white/80">{safeProgress.toString().padStart(3, ' ')}%</span>
               </div>
@@ -115,7 +115,7 @@ export default function AboutSection() {
               whileInView={{ opacity: 1, x: 0 }}
               viewport={{ once: true }}
               transition={{ duration: 0.5, delay: 0.1, ease: "easeOut" }}
-              className="border border-white/10 p-8 rounded-[2rem] w-[85%] bg-[#0A0A0B]/50 backdrop-blur-sm"
+              className="border border-white/10 p-8 rounded-[2rem] w-[85%] bg-[#0A0A0B]"
             >
               <h3 className="text-xl font-medium mb-4 text-white">Integrations</h3>
               <p className="font-mono text-sm leading-relaxed text-muted-foreground">
@@ -128,7 +128,7 @@ export default function AboutSection() {
               whileInView={{ opacity: 1, x: 0 }}
               viewport={{ once: true }}
               transition={{ duration: 0.5, delay: 0.2, ease: "easeOut" }}
-              className="border border-white/10 p-8 rounded-[2rem] w-[95%] bg-[#0A0A0B]/50 backdrop-blur-sm"
+              className="border border-white/10 p-8 rounded-[2rem] w-[95%] bg-[#0A0A0B]"
             >
               <h3 className="text-xl font-medium mb-4 text-white">Local-first</h3>
               <p className="font-mono text-sm leading-relaxed text-muted-foreground">
@@ -144,11 +144,8 @@ export default function AboutSection() {
           </div>
 
           {/* Right Column: Mockup with Parallax */}
-          <div className="relative h-full min-h-[500px] w-full flex items-center justify-center lg:ml-8 mt-12 lg:mt-0 group">
+          <div className="relative h-full min-h-[500px] w-full flex items-center justify-center lg:ml-8 mt-12 lg:mt-0">
             
-            {/* Subtle Green Glow Behind Mockup */}
-            <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-3/4 h-3/4 bg-terminal-green/10 blur-[100px] rounded-full pointer-events-none opacity-50 group-hover:opacity-80 group-hover:bg-terminal-green/20 transition-all duration-700" />
-
             {/* Decorative Ring (Matching the screenshot's faint circle) */}
             <motion.div
               className="absolute w-[800px] h-[800px] rounded-full border border-white/[0.04] -z-10 pointer-events-none -left-20"
@@ -162,10 +159,10 @@ export default function AboutSection() {
               whileInView={{ opacity: 1, y: 0 }}
               viewport={{ once: true }}
               transition={{ duration: 0.7, ease: "easeOut" }}
-              className="w-full max-w-md bg-[#0A0A0B]/80 backdrop-blur-xl rounded-[2rem] border border-white/10 shadow-[0_0_50px_-12px_rgba(0,255,0,0.1)] hover:shadow-[0_0_50px_-12px_rgba(0,255,0,0.2)] hover:-translate-y-2 transition-all duration-500 overflow-hidden flex flex-col group/mockup"
+              className="w-full max-w-md bg-[#0A0A0B] rounded-[2rem] border border-white/10 hover:border-terminal-green/40 hover:-translate-y-2 transition-all duration-500 overflow-hidden flex flex-col"
             >
               {/* Mockup Header */}
-              <div className="h-12 border-b border-white/10 flex items-center px-6 gap-2 bg-[#121214]/80 backdrop-blur-md relative">
+              <div className="h-12 border-b border-white/10 flex items-center px-6 gap-2 bg-[#121214] relative">
                 <div className="w-3.5 h-3.5 rounded-full bg-[#FF5F56] border border-[#E0443E]" />
                 <div className="w-3.5 h-3.5 rounded-full bg-[#FFBD2E] border border-[#DEA123]" />
                 <div className="w-3.5 h-3.5 rounded-full bg-[#27C93F] border border-[#1AAB29]" />

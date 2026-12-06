@@ -1,169 +1,167 @@
-"use client";
-
-import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import {
   Activity,
   ShieldAlert,
-  CheckCircle,
-  GitPullRequest,
+  CheckCircle2,
+  FolderGit2,
   ArrowUpRight,
-  Clock,
-  Check,
-  RefreshCw,
+  Terminal,
+  Code2,
 } from "lucide-react";
+import { loadDashboardContext } from "@/lib/supabase/dashboard-data";
+import SetupBanner from "@/components/dashboard/SetupBanner";
+import ScanIngestPanel from "@/components/dashboard/ScanIngestPanel";
+import {
+  AuditStatusBadge,
+  RunStatusBadge,
+  SeverityBadge,
+  SourceBadge,
+} from "@/components/dashboard/Badges";
 
-interface ScanRecord {
-  id: string;
-  project: string;
-  slopIndex: number;
-  grade: string;
-  status: "passed" | "warning" | "failed";
-  totalFiles: number;
-  durationMs: number;
-  issueCount: number;
-  newIssuesCount: number;
-  fixableCount: number;
-  architectureViolations: number;
-  estimatedDebtHours: number;
-  aiDebtScore: number;
-  gatePassed: boolean;
-  prNumber?: number;
-  createdAt: string;
-  isDemo?: boolean;
+function formatScanTelemetry(metadata: Record<string, unknown> | null | undefined): string | null {
+  if (!metadata) return null;
+  const parts: string[] = [];
+  if (typeof metadata.prNumber === "number") {
+    parts.push(`PR #${metadata.prNumber}`);
+  }
+  if (typeof metadata.slopIndex === "number") {
+    const grade = typeof metadata.grade === "string" ? ` (${metadata.grade})` : "";
+    parts.push(`Index ${metadata.slopIndex}/100${grade}`);
+  }
+  if (typeof metadata.aiDebtScore === "number") {
+    parts.push(`AI ${metadata.aiDebtScore}%`);
+  }
+  if (typeof metadata.estimatedDebtHours === "number" && metadata.estimatedDebtHours > 0) {
+    parts.push(`${metadata.estimatedDebtHours}h debt`);
+  }
+  if (typeof metadata.gatePassed === "boolean") {
+    parts.push(metadata.gatePassed ? "Gate PASSED" : "Gate BLOCKED");
+  }
+  return parts.length > 0 ? parts.join(" · ") : null;
 }
 
-interface ScanDashboardData {
-  summary: {
-    globalHealthScore: number;
-    avgSlopIndex: number;
-    unresolvedSlop: number;
-    totalFixable: number;
-    totalDebtHours: number;
-    avgAiDebtScore: number;
-    gatePassRate: number;
-    activeProjects: number;
-    hasLiveUploads: boolean;
-  };
-  scans: ScanRecord[];
-}
+export default async function DashboardOverview() {
+  const ctx = await loadDashboardContext();
 
-export default function DashboardOverview() {
-  const [copied, setCopied] = useState(false);
-  const [loading, setLoading] = useState(true);
-  const [data, setData] = useState<ScanDashboardData | null>(null);
+  const {
+    totalScans,
+    cliScans,
+    vscodeScans,
+    openIssues,
+    auditedIssues,
+    totalProjects,
+    totalAuditEvents,
+  } = ctx.counts;
 
-  const loadScans = useCallback(async () => {
-    setLoading(true);
-    try {
-      const res = await fetch("/api/scans", { cache: "no-store" });
-      if (res.ok) {
-        const json = (await res.json()) as ScanDashboardData;
-        setData(json);
-      }
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+  const slopScores = ctx.scans
+    .map((s) =>
+      typeof s.metadata?.slopIndex === "number"
+        ? s.metadata.slopIndex
+        : s.vibe_score !== null
+          ? Math.round(Number(s.vibe_score) * 100)
+          : null
+    )
+    .filter((v): v is number => v !== null);
 
-  useEffect(() => {
-    void loadScans();
-  }, [loadScans]);
-
-  const cliCommand =
-    "npx antislop pr --base origin/main --upload http://localhost:3000";
-
-  const handleCopy = () => {
-    navigator.clipboard.writeText(cliCommand);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
-  };
-
-  const summary = data?.summary ?? {
-    globalHealthScore: 88,
-    avgSlopIndex: 12,
-    unresolvedSlop: 0,
-    totalFixable: 0,
-    totalDebtHours: 0,
-    avgAiDebtScore: 0,
-    gatePassRate: 100,
-    activeProjects: 1,
-    hasLiveUploads: false,
-  };
-
-  const scans = data?.scans ?? [];
+  const avgSlopIndex =
+    slopScores.length > 0
+      ? Math.round(slopScores.reduce((sum, val) => sum + val, 0) / slopScores.length)
+      : null;
 
   const metrics = [
     {
-      label: "PR Gate Pass Rate",
-      value: `${summary.gatePassRate}%`,
-      badge: `Health ${summary.globalHealthScore}%`,
-      icon: GitPullRequest,
+      label: "Scanned Runs (CLI / VS Code)",
+      value: String(totalScans),
+      badge: `${cliScans} CLI · ${vscodeScans} VS Code`,
+      icon: Activity,
       color: "text-terminal-green",
     },
     {
-      label: "AI Debt Attribution",
-      value: `${summary.avgAiDebtScore}/100`,
-      badge: summary.hasLiveUploads ? "Live" : "Seed",
-      icon: Activity,
-      color: "text-[#ffbd2e]",
+      label: "Open Changes to Audit",
+      value: String(openIssues),
+      badge: openIssues === 0 ? "Clear" : "Needs Review",
+      icon: ShieldAlert,
+      color: openIssues > 0 ? "text-[#ffbd2e]" : "text-terminal-green",
     },
     {
-      label: "Maint. Impact Blocked",
-      value: `${summary.totalDebtHours}h`,
-      badge: `${summary.totalFixable} auto-fixable`,
-      icon: Clock,
+      label: "Audited / Resolved",
+      value: String(auditedIssues),
+      badge:
+        avgSlopIndex !== null
+          ? `${totalAuditEvents} events · Avg Index ${avgSlopIndex}`
+          : `${totalAuditEvents} events`,
+      icon: CheckCircle2,
       color: "text-[#27c93f]",
     },
     {
-      label: "Tracked Findings",
-      value: String(summary.unresolvedSlop),
-      badge: `${summary.activeProjects} project(s)`,
-      icon: ShieldAlert,
+      label: "Tracked Projects",
+      value: String(totalProjects),
+      badge: "RLS Scoped",
+      icon: FolderGit2,
       color: "text-white",
     },
   ];
 
+  const recentScans = ctx.scans.slice(0, 6);
+  const openQueuePreview = ctx.issues
+    .filter((i) => i.audit_status === "open")
+    .slice(0, 5);
+
   return (
     <div className="max-w-6xl mx-auto space-y-8">
-      <div className="flex flex-wrap items-center justify-between gap-4">
+      {/* Page Header */}
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div>
           <h1 className="text-3xl font-heading font-bold text-white mb-2">
-            Code Quality Infrastructure
+            Scan Audit Dashboard
           </h1>
           <p className="text-white/50 font-mono text-sm">
-            {summary.hasLiveUploads
-              ? "Live telemetry from uploaded AntiSlop PR gates and CI scans."
-              : "Seed preview. Run `antislop pr --upload` to stream real PR gates and maintenance debt."}
+            Audit code changes flagged by the AntiSlop VS Code extension, CLI scans, and PR gates.
           </p>
         </div>
-        <button
-          onClick={() => void loadScans()}
-          className="inline-flex items-center gap-2 px-3 py-2 rounded-lg border border-white/10 bg-[#0f0f13] text-xs font-mono text-white/80 hover:border-white/30 transition-colors"
-        >
-          <RefreshCw size={14} className={loading ? "animate-spin" : ""} />
-          Refresh
-        </button>
+        <div className="flex flex-wrap gap-3">
+          <Link
+            href="/dashboard/audit"
+            className="px-4 py-2 rounded-lg bg-terminal-green text-black font-mono font-bold text-xs hover:bg-terminal-green/90 transition-colors"
+          >
+            Open Audit Queue ({openIssues})
+          </Link>
+          <Link
+            href="/dashboard/cli"
+            className="px-4 py-2 rounded-lg border border-white/10 bg-[#0f0f13] text-white/80 hover:border-white/30 font-mono text-xs transition-colors"
+          >
+            Manage Sync Tokens
+          </Link>
+        </div>
       </div>
 
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
-        {metrics.map((metric, i) => (
-          <div
-            key={i}
-            className="bg-[#0f0f13] border border-white/10 rounded-xl p-5 shadow-lg relative overflow-hidden group hover:border-white/20 transition-colors"
-          >
-            <div className="absolute -right-4 -top-4 w-16 h-16 bg-white/5 rounded-full blur-xl group-hover:bg-white/10 transition-colors" />
+      <SetupBanner
+        configured={ctx.configured}
+        hasUrl={ctx.hasUrl}
+        hasAnonKey={ctx.hasAnonKey}
+        missingVars={ctx.missingVars}
+        hasSecretKey={ctx.hasSecretKey}
+        schemaReady={ctx.schemaReady}
+        schemaError={ctx.schemaError}
+      />
 
-            <div className="flex justify-between items-start mb-4 relative z-10">
+      {/* Metrics Grid */}
+      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+        {metrics.map((metric) => (
+          <div
+            key={metric.label}
+            className="bg-[#0f0f13] border border-white/10 rounded-xl p-5 shadow-lg hover:border-white/20 transition-colors"
+          >
+            <div className="flex justify-between items-start mb-4">
               <div className="p-2 bg-white/5 rounded-lg">
                 <metric.icon size={20} className={metric.color} />
               </div>
-              <div className="text-xs font-mono px-2 py-1 rounded-full bg-white/5 text-white/60">
+              <div className="text-[11px] font-mono px-2 py-1 rounded bg-white/5 text-white/60">
                 {metric.badge}
               </div>
             </div>
 
-            <div className="relative z-10">
+            <div>
               <div className="text-3xl font-bold text-white mb-1 font-mono tracking-tight">
                 {metric.value}
               </div>
@@ -174,120 +172,178 @@ export default function DashboardOverview() {
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
+        {/* Recent Scans Table */}
         <div className="lg:col-span-2 bg-[#0f0f13] border border-white/10 rounded-xl shadow-lg overflow-hidden flex flex-col">
           <div className="px-6 py-5 border-b border-white/10 flex justify-between items-center bg-[#111]">
-            <h2 className="text-lg font-semibold text-white">PR Quality Gates & Scans</h2>
+            <h2 className="text-lg font-semibold text-white">Recent CLI &amp; VS Code Scans</h2>
             <Link
-              href="/docs/cli"
+              href="/dashboard/reports"
               className="text-xs font-mono text-terminal-green hover:underline flex items-center gap-1"
             >
-              CLI Docs <ArrowUpRight size={14} />
+              View All <ArrowUpRight size={14} />
             </Link>
           </div>
 
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse">
-              <thead>
-                <tr className="border-b border-white/5 text-[10px] font-mono uppercase tracking-widest text-white/40">
-                  <th className="px-6 py-4 font-normal">Scan / PR</th>
-                  <th className="px-6 py-4 font-normal">Project</th>
-                  <th className="px-6 py-4 font-normal">Debt Impact</th>
-                  <th className="px-6 py-4 font-normal">Gate</th>
-                  <th className="px-6 py-4 font-normal text-right">Issues</th>
-                </tr>
-              </thead>
-              <tbody className="text-sm">
-                {scans.map((scan) => (
-                  <tr
-                    key={scan.id}
-                    className="border-b border-white/5 hover:bg-white/[0.02] transition-colors group"
-                  >
-                    <td className="px-6 py-4 font-mono text-white/70">
-                      {scan.prNumber ? `PR #${scan.prNumber}` : scan.id}
-                      <div className="text-[10px] text-white/30 mt-1">
-                        Index {scan.slopIndex}/100 ({scan.grade}) · AI {scan.aiDebtScore ?? 0}%
-                      </div>
-                    </td>
-                    <td className="px-6 py-4 font-medium text-white">{scan.project}</td>
-                    <td className="px-6 py-4 font-mono text-white/80">
-                      {scan.estimatedDebtHours ?? 0} hrs
-                      <div className="text-[10px] text-white/30 mt-1">
-                        Arch: {scan.architectureViolations ?? 0}
-                      </div>
-                    </td>
-                    <td className="px-6 py-4">
-                      <div className="flex items-center gap-2">
-                        {scan.gatePassed !== false ? (
-                          <CheckCircle size={14} className="text-[#27c93f]" />
-                        ) : (
-                          <ShieldAlert size={14} className="text-[#ff5f56]" />
-                        )}
-                        <span className="font-mono text-xs text-white/80">
-                          {scan.gatePassed !== false ? "PASSED" : "BLOCKED"}
-                        </span>
-                      </div>
-                    </td>
-                    <td className="px-6 py-4 text-right">
-                      <span
-                        className={`font-mono px-2.5 py-1 rounded-md text-xs ${
-                          scan.issueCount === 0
-                            ? "bg-[#27c93f]/10 text-[#27c93f]"
-                            : scan.issueCount < 5
-                            ? "bg-[#ffbd2e]/10 text-[#ffbd2e]"
-                            : "bg-[#ff5f56]/10 text-[#ff5f56]"
-                        }`}
-                      >
-                        {scan.issueCount}
-                      </span>
-                    </td>
+          {recentScans.length === 0 ? (
+            <div className="p-10 text-center space-y-2">
+              <p className="text-sm font-mono text-white/60">No scans synced yet.</p>
+              <p className="text-xs font-mono text-white/40">
+                Import a scan report below or run <code className="text-white">antislop scan --upload</code>.
+              </p>
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="border-b border-white/5 text-[10px] font-mono uppercase tracking-widest text-white/40">
+                    <th className="px-6 py-4 font-normal">Source / Run</th>
+                    <th className="px-6 py-4 font-normal">Project</th>
+                    <th className="px-6 py-4 font-normal">Status</th>
+                    <th className="px-6 py-4 font-normal text-right">Issues</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                </thead>
+                <tbody className="text-sm">
+                  {recentScans.map((scan) => {
+                    const telemetry = formatScanTelemetry(scan.metadata);
+                    return (
+                      <tr
+                        key={scan.id}
+                        className="border-b border-white/5 hover:bg-white/[0.02] transition-colors"
+                      >
+                        <td className="px-6 py-4 font-mono text-white/80">
+                          <div className="flex items-center gap-2">
+                            <SourceBadge source={scan.source} />
+                            <Link
+                              href={`/dashboard/reports/${scan.id}`}
+                              className="hover:text-terminal-green hover:underline text-xs"
+                            >
+                              {scan.id.slice(0, 8)}
+                            </Link>
+                          </div>
+                          <div className="text-[10px] text-white/35 mt-1">
+                            {scan.branch} · {new Date(scan.created_at).toLocaleString()}
+                          </div>
+                          {telemetry && (
+                            <div className="text-[10px] text-white/45 mt-0.5">{telemetry}</div>
+                          )}
+                        </td>
+                        <td className="px-6 py-4 font-medium text-white">
+                          {scan.projects?.name ?? "default"}
+                        </td>
+                        <td className="px-6 py-4">
+                          <RunStatusBadge status={scan.status} />
+                        </td>
+                        <td className="px-6 py-4 text-right font-mono text-xs text-white/80">
+                          {scan.issue_count}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
         </div>
 
-        <div className="bg-[#0f0f13] border border-white/10 rounded-xl shadow-lg p-6 flex flex-col relative overflow-hidden">
-          <div className="absolute -top-24 -right-24 w-48 h-48 bg-terminal-green/20 blur-3xl rounded-full pointer-events-none" />
+        {/* Sync Quick Card */}
+        <div className="bg-[#0f0f13] border border-white/10 rounded-xl shadow-lg p-6 flex flex-col gap-5">
+          <div>
+            <h2 className="text-lg font-semibold text-white mb-2">Extension &amp; CLI Sync</h2>
+            <p className="text-sm text-white/60">
+              Stream AST findings and PR quality gates straight into your Supabase audit log.
+            </p>
+          </div>
 
-          <h2 className="text-lg font-semibold text-white mb-2">GitHub PR Gate Setup</h2>
-          <p className="text-sm text-white/60 mb-6">
-            Enforce deterministic quality gates on AI-assisted PRs and stream maintenance debt telemetry.
-          </p>
-
-          <div className="bg-[#0a0a0a] border border-white/10 rounded-lg p-4 mb-6">
-            <div className="text-[10px] font-mono text-white/30 uppercase tracking-widest mb-2">
-              PR Gate Command
+          <div className="space-y-3 font-mono text-xs">
+            <div className="bg-[#0a0a0a] border border-white/10 rounded-lg p-3.5 space-y-1.5">
+              <div className="text-[10px] uppercase tracking-widest text-white/40 flex items-center gap-1.5">
+                <Terminal size={12} className="text-terminal-green" /> CLI &amp; PR Gate Sync
+              </div>
+              <div className="text-white/90 break-all">
+                ANTISLOP_TOKEN=&lt;as_live_...&gt; npx antislop scan . --upload
+              </div>
             </div>
-            <div className="flex items-center justify-between gap-2 font-mono text-xs text-white/90 bg-[#111] px-3 py-2 rounded border border-white/5">
-              <span className="truncate">{cliCommand}</span>
-              <button
-                onClick={handleCopy}
-                className={`shrink-0 transition-colors flex items-center gap-1 ${
-                  copied ? "text-[#27c93f]" : "text-terminal-green hover:text-white"
-                }`}
-              >
-                {copied ? (
-                  <>
-                    <Check size={14} /> Copied!
-                  </>
-                ) : (
-                  "Copy"
-                )}
-              </button>
+
+            <div className="bg-[#0a0a0a] border border-white/10 rounded-lg p-3.5 space-y-1.5">
+              <div className="text-[10px] uppercase tracking-widest text-white/40 flex items-center gap-1.5">
+                <Code2 size={12} className="text-blue-400" /> VS Code Command
+              </div>
+              <div className="text-white/90">Anti-Slop: Sync Results to Dashboard</div>
+            </div>
+
+            <div className="bg-[#0a0a0a] border border-white/10 rounded-lg p-3.5 flex items-center justify-between">
+              <span className="text-white/50">Active Tokens</span>
+              <span className="text-terminal-green font-bold">
+                {ctx.tokens.filter((t) => !t.revoked_at).length}
+              </span>
             </div>
           </div>
 
           <div className="mt-auto">
             <Link
-              href="/docs"
+              href="/dashboard/cli"
               className="w-full bg-white text-black hover:bg-white/90 font-mono font-bold text-sm py-3 rounded-lg transition-colors flex justify-center"
             >
-              Read Documentation
+              Generate / Manage Tokens
             </Link>
           </div>
         </div>
       </div>
+
+      {/* Pending Audit Queue Preview */}
+      <div className="bg-[#0f0f13] border border-white/10 rounded-xl overflow-hidden">
+        <div className="px-6 py-4 border-b border-white/10 bg-[#111] flex items-center justify-between">
+          <h2 className="text-base font-semibold text-white">Pending Change Audits</h2>
+          <Link
+            href="/dashboard/audit"
+            className="text-xs font-mono text-terminal-green hover:underline flex items-center gap-1"
+          >
+            Audit All ({openIssues}) <ArrowUpRight size={14} />
+          </Link>
+        </div>
+
+        {openQueuePreview.length === 0 ? (
+          <div className="p-8 text-center text-xs font-mono text-white/45">
+            No open findings waiting for audit.
+          </div>
+        ) : (
+          <div className="divide-y divide-white/5">
+            {openQueuePreview.map((issue) => (
+              <div
+                key={issue.id}
+                className="px-6 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+              >
+                <div className="space-y-1 min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <SourceBadge source={issue.source} />
+                    <SeverityBadge severity={issue.severity} />
+                    <AuditStatusBadge status={issue.audit_status} />
+                    <span className="text-xs font-mono font-bold text-white">
+                      {issue.rule_id}
+                    </span>
+                  </div>
+                  <p className="text-xs text-white/75 truncate">{issue.message}</p>
+                  <p className="text-[11px] font-mono text-white/40 truncate">
+                    {issue.file_path}:{issue.line_start}
+                  </p>
+                </div>
+                <Link
+                  href="/dashboard/audit"
+                  className="shrink-0 text-xs font-mono px-3 py-1.5 rounded-lg border border-white/10 bg-[#141418] text-white/80 hover:border-terminal-green/50 hover:text-terminal-green transition-colors self-start sm:self-center"
+                >
+                  Review
+                </Link>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* Direct Report Import */}
+      <ScanIngestPanel
+        projects={ctx.projects}
+        disabled={!ctx.configured || !ctx.schemaReady || !ctx.user}
+      />
     </div>
   );
 }

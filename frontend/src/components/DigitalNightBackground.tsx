@@ -104,12 +104,6 @@ export default function DigitalNightBackground() {
       {/* Deep Obsidian Background */}
       <div className="absolute inset-0 bg-[#0A0A0B]" />
 
-      {/* Ambient starlight gradient at the top */}
-      <div className="absolute top-0 inset-x-0 h-[60vh] bg-gradient-to-b from-white/[0.05] via-white/[0.015] to-transparent pointer-events-none" />
-
-      {/* Subtle radial ambient center highlight */}
-      <div className="absolute top-1/4 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[800px] h-[500px] bg-white/[0.02] rounded-full blur-3xl pointer-events-none" />
-
       {/* Canvas with distinct white stars and micro glyphs */}
       <canvas ref={canvasRef} className="absolute inset-0 w-full h-full opacity-100" />
     </div>

@@ -43,6 +43,11 @@ export {
   type PrCommentInput,
 } from './reporter/github-pr';
 export { uploadScanReport, type UploadScanPayload } from './reporter/upload';
+export {
+  uploadScanToDashboard,
+  type UploadScanOptions,
+  type UploadScanResponse,
+} from './reporter/uploader';
 
 export interface SingleFileAnalysisResult {
   issues: SlopIssue[];

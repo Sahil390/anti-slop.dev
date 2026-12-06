@@ -1,79 +1,80 @@
-import { NextResponse } from 'next/server';
-import { appendScanRecord, readStoredScans } from '@/lib/scan-store';
+import { NextResponse, type NextRequest } from "next/server";
+import { requireAuthenticatedUser } from "@/lib/supabase/api-auth";
+import { handleScanIngestPost } from "@/lib/scans/ingest-handler";
+import type { ScanRunRecord } from "@/lib/supabase/types";
 
-export async function GET() {
-  const scans = readStoredScans();
-  const avgSlopIndex =
-    scans.length > 0
-      ? Math.round(scans.reduce((sum, s) => sum + s.slopIndex, 0) / scans.length)
-      : 0;
-  const globalHealthScore = Math.max(0, 100 - avgSlopIndex);
-  const unresolvedSlop = scans.reduce((sum, s) => sum + s.issueCount, 0);
-  const totalFixable = scans.reduce((sum, s) => sum + s.fixableCount, 0);
-  const totalDebtHours = Number(
-    scans.reduce((sum, s) => sum + (s.estimatedDebtHours ?? 0), 0).toFixed(1)
-  );
-  const avgAiDebtScore =
-    scans.length > 0
-      ? Math.round(scans.reduce((sum, s) => sum + (s.aiDebtScore ?? 0), 0) / scans.length)
-      : 0;
-  const gatePassRate =
-    scans.length > 0
-      ? Math.round((scans.filter((s) => s.gatePassed !== false).length / scans.length) * 100)
-      : 100;
-  const activeProjects = new Set(scans.map((s) => s.project)).size;
-
-  return NextResponse.json({
-    summary: {
-      globalHealthScore,
-      avgSlopIndex,
-      unresolvedSlop,
-      totalFixable,
-      totalDebtHours,
-      avgAiDebtScore,
-      gatePassRate,
-      activeProjects,
-      hasLiveUploads: scans.some((s) => !s.isDemo),
-    },
-    scans,
-  });
+function readNumberMeta(metadata: Record<string, unknown> | null | undefined, key: string): number {
+  const value = metadata?.[key];
+  return typeof value === "number" && Number.isFinite(value) ? value : 0;
 }
 
-export async function POST(request: Request) {
-  try {
-    const body = await request.json();
+export async function GET() {
+  const auth = await requireAuthenticatedUser();
+  if (auth.errorResponse) return auth.errorResponse;
+  const { supabase, user } = auth;
 
-    if (!body || typeof body.project !== 'string' || typeof body.slopIndex !== 'number') {
-      return NextResponse.json(
-        { error: 'Invalid scan payload. Required: project (string), slopIndex (number).' },
-        { status: 400 }
-      );
-    }
+  const { data, error } = await supabase
+    .from("scan_runs")
+    .select("*, projects(id, name, repo_slug)")
+    .eq("user_id", user.id)
+    .order("created_at", { ascending: false })
+    .limit(50);
 
-    const record = appendScanRecord({
-      project: body.project,
-      slopIndex: Math.max(0, Math.min(100, Math.round(body.slopIndex))),
-      grade: body.grade || 'A',
-      totalFiles: Number(body.totalFiles) || 0,
-      durationMs: Number(body.durationMs) || 0,
-      issueCount: Number(body.issueCount) || 0,
-      newIssuesCount: Number(body.newIssuesCount) || 0,
-      errorCount: Number(body.errorCount) || 0,
-      warningCount: Number(body.warningCount) || 0,
-      infoCount: Number(body.infoCount) || 0,
-      fixableCount: Number(body.fixableCount) || 0,
-      architectureViolations: Number(body.architectureViolations) || 0,
-      estimatedDebtHours: Number(body.estimatedDebtHours) || 0,
-      annualMaintenanceHours: Number(body.annualMaintenanceHours) || 0,
-      aiDebtScore: Number(body.aiDebtScore) || 0,
-      gatePassed: body.gatePassed !== false,
-      prNumber: typeof body.prNumber === 'number' ? body.prNumber : undefined,
-      topIssues: Array.isArray(body.topIssues) ? body.topIssues.slice(0, 25) : [],
-    });
-
-    return NextResponse.json(record, { status: 201 });
-  } catch (error: unknown) {
-    const message = error instanceof Error ? error.message : 'Failed to store scan';
-    return NextResponse.json({ error: message }, { status: 500 });
+  if (error) {
+    return NextResponse.json({ error: "Failed to load scan runs" }, { status: 500 });
   }
+
+  const scans = (data ?? []) as ScanRunRecord[];
+  const slopValues = scans.map((s) => {
+    const fromMeta = s.metadata?.slopIndex;
+    if (typeof fromMeta === "number" && Number.isFinite(fromMeta)) {
+      return Math.max(0, Math.min(100, Math.round(fromMeta)));
+    }
+    return s.vibe_score !== null ? Math.round(Number(s.vibe_score) * 100) : 0;
+  });
+
+  const avgSlopIndex =
+    slopValues.length > 0
+      ? Math.round(slopValues.reduce((sum, val) => sum + val, 0) / slopValues.length)
+      : 0;
+  const aiDebtValues = scans
+    .map((s) => s.metadata?.aiDebtScore)
+    .filter((v): v is number => typeof v === "number" && Number.isFinite(v));
+
+  const gateResults = scans.map((s) =>
+    typeof s.metadata?.gatePassed === "boolean"
+      ? s.metadata.gatePassed
+      : s.status !== "failed"
+  );
+
+  const summary = {
+    globalHealthScore: Math.max(0, 100 - avgSlopIndex),
+    avgSlopIndex,
+    unresolvedSlop: scans.reduce((sum, s) => sum + s.issue_count, 0),
+    totalFixable: scans.reduce(
+      (sum, s) => sum + readNumberMeta(s.metadata, "fixableCount"),
+      0
+    ),
+    totalDebtHours: Number(
+      scans
+        .reduce((sum, s) => sum + readNumberMeta(s.metadata, "estimatedDebtHours"), 0)
+        .toFixed(1)
+    ),
+    avgAiDebtScore:
+      aiDebtValues.length > 0
+        ? Math.round(aiDebtValues.reduce((sum, val) => sum + val, 0) / aiDebtValues.length)
+        : 0,
+    gatePassRate:
+      gateResults.length > 0
+        ? Math.round((gateResults.filter(Boolean).length / gateResults.length) * 100)
+        : 100,
+    activeProjects: new Set(scans.map((s) => s.project_id ?? s.projects?.name ?? "default")).size,
+    hasLiveUploads: scans.length > 0,
+  };
+
+  return NextResponse.json({ summary, scans });
+}
+
+export async function POST(request: NextRequest) {
+  return handleScanIngestPost(request);
 }

@@ -68,7 +68,7 @@ export function DocsSidebar() {
               return (
                 <div key={link.href} className="relative">
                   {isActive && (
-                    <div className="absolute -left-[17px] top-0 h-full w-[2px] bg-terminal-green shadow-[0_0_8px_rgba(39,201,63,0.5)]"></div>
+                    <div className="absolute -left-[17px] top-0 h-full w-[2px] bg-terminal-green"></div>
                   )}
                   <Link
                     href={link.href}
@@ -111,7 +111,7 @@ export function DocsMobileNavigation() {
       </button>
       
       {isOpen && (
-        <div className="fixed inset-0 z-50 bg-black/90 backdrop-blur-md pt-24 px-6 overflow-y-auto">
+        <div className="fixed inset-0 z-50 bg-[#0A0A0B] pt-24 px-6 overflow-y-auto">
           <button 
             onClick={() => setIsOpen(false)}
             className="absolute top-6 right-6 p-2 text-white/50 hover:text-white"

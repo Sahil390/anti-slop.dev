@@ -16,6 +16,7 @@ import {
   upsertGithubPrComment,
 } from './reporter/github-pr';
 import { uploadScanReport } from './reporter/upload';
+import { uploadScanToDashboard } from './reporter/uploader';
 import { logger } from './utils/logger';
 
 const program = new Command();
@@ -25,20 +26,118 @@ program
   .description('The code quality infrastructure layer for AI-generated software')
   .version('0.3.0');
 
+interface PipelineOutputOptions {
+  format?: string;
+  output?: string;
+  upload?: string | boolean;
+  dashboardUrl?: string;
+  token?: string;
+  project?: string;
+  pr?: number;
+  postComment?: boolean;
+  repo?: string;
+  githubToken?: string;
+}
+
+async function uploadPipelineResult(
+  targetPath: string,
+  result: PipelineResult,
+  opts: PipelineOutputOptions
+): Promise<void> {
+  if (!opts.upload) return;
+
+  const dashboardUrl =
+    typeof opts.upload === 'string'
+      ? opts.upload
+      : opts.dashboardUrl || process.env.ANTISLOP_DASHBOARD_URL || 'http://localhost:3000';
+  const token = opts.token || process.env.ANTISLOP_TOKEN;
+
+  if (dashboardUrl.replace(/\/+$/, '').endsWith('/api/scans')) {
+    const projectName = opts.project || path.basename(path.resolve(process.cwd(), targetPath));
+    const uploadRes = await uploadScanReport(
+      dashboardUrl,
+      {
+        project: projectName,
+        slopIndex: result.score.slopIndex,
+        grade: result.score.grade,
+        totalFiles: result.totalProcessedFiles,
+        durationMs: result.totalDurationMs,
+        issueCount: result.issues.length,
+        newIssuesCount: result.maintenanceImpact.newIssuesCount,
+        errorCount: result.issues.filter((i) => i.severity === 'error').length,
+        warningCount: result.issues.filter((i) => i.severity === 'warning').length,
+        infoCount: result.issues.filter(
+          (i) => i.severity === 'info' || i.severity === 'hint'
+        ).length,
+        fixableCount: result.metrics.fixableIssueCount,
+        architectureViolations: result.metrics.architectureViolationCount ?? 0,
+        estimatedDebtHours: result.maintenanceImpact.estimatedDebtHours,
+        annualMaintenanceHours: result.maintenanceImpact.annualMaintenanceHours,
+        aiDebtScore: result.aiAttribution.aiDebtScore,
+        gatePassed: result.gateResult.passed,
+        prNumber: opts.pr,
+        metrics: result.metrics,
+        penalties: result.score.penalties,
+        topIssues: result.issues.slice(0, 25).map((i) => ({
+          ruleId: i.ruleId,
+          category: i.category,
+          severity: i.severity,
+          file: i.location.file,
+          line: i.location.line,
+          message: i.message,
+          introducedInDiff: i.introducedInDiff,
+        })),
+      },
+      token
+    );
+
+    if (uploadRes.ok) {
+      logger.success(`Uploaded scan ${uploadRes.scanId || ''} to ${dashboardUrl}`);
+    } else {
+      logger.warn(`Failed to upload scan: ${uploadRes.error}`);
+    }
+    return;
+  }
+
+  if (!token) {
+    logger.warn(
+      'Skipping dashboard upload: set ANTISLOP_TOKEN or pass --token <as_live_...>.'
+    );
+    return;
+  }
+
+  const uploaded = await uploadScanToDashboard({
+    targetPath,
+    projectName: opts.project,
+    dashboardUrl,
+    token,
+    issues: result.issues,
+    totalFiles: result.totalProcessedFiles,
+    durationMs: result.totalDurationMs,
+    vibeScore: Number((result.score.slopIndex / 100).toFixed(4)),
+    metadata: {
+      slopIndex: result.score.slopIndex,
+      grade: result.score.grade,
+      gatePassed: result.gateResult.passed,
+      aiDebtScore: result.aiAttribution.aiDebtScore,
+      estimatedDebtHours: result.maintenanceImpact.estimatedDebtHours,
+      annualMaintenanceHours: result.maintenanceImpact.annualMaintenanceHours,
+      architectureViolations: result.metrics.architectureViolationCount ?? 0,
+      newIssuesCount: result.maintenanceImpact.newIssuesCount,
+      fixableCount: result.metrics.fixableIssueCount,
+      ...(opts.pr ? { prNumber: opts.pr } : {}),
+    },
+  });
+
+  logger.success(
+    `Synced ${uploaded.issueCount} issue(s) to audit queue: ${dashboardUrl.replace(/\/+$/, '')}/dashboard/reports/${uploaded.scanRunId}`
+  );
+}
+
 async function handlePipelineOutputs(
   targetPath: string,
   result: PipelineResult,
-  opts: {
-    format?: string;
-    output?: string;
-    upload?: string;
-    token?: string;
-    project?: string;
-    pr?: number;
-    postComment?: boolean;
-    repo?: string;
-    githubToken?: string;
-  }
+  opts: PipelineOutputOptions
 ) {
   const format = (opts.format || 'terminal') as OutputFormat;
 
@@ -185,51 +284,7 @@ async function handlePipelineOutputs(
       }
     }
 
-    if (opts.upload) {
-      const projectName = opts.project || path.basename(path.resolve(process.cwd(), targetPath));
-      const uploadRes = await uploadScanReport(
-        opts.upload,
-        {
-          project: projectName,
-          slopIndex: result.score.slopIndex,
-          grade: result.score.grade,
-          totalFiles: result.totalProcessedFiles,
-          durationMs: result.totalDurationMs,
-          issueCount: result.issues.length,
-          newIssuesCount: result.maintenanceImpact.newIssuesCount,
-          errorCount: result.issues.filter((i) => i.severity === 'error').length,
-          warningCount: result.issues.filter((i) => i.severity === 'warning').length,
-          infoCount: result.issues.filter(
-            (i) => i.severity === 'info' || i.severity === 'hint'
-          ).length,
-          fixableCount: result.metrics.fixableIssueCount,
-          architectureViolations: result.metrics.architectureViolationCount ?? 0,
-          estimatedDebtHours: result.maintenanceImpact.estimatedDebtHours,
-          annualMaintenanceHours: result.maintenanceImpact.annualMaintenanceHours,
-          aiDebtScore: result.aiAttribution.aiDebtScore,
-          gatePassed: result.gateResult.passed,
-          prNumber: opts.pr,
-          metrics: result.metrics,
-          penalties: result.score.penalties,
-          topIssues: result.issues.slice(0, 25).map((i) => ({
-            ruleId: i.ruleId,
-            category: i.category,
-            severity: i.severity,
-            file: i.location.file,
-            line: i.location.line,
-            message: i.message,
-            introducedInDiff: i.introducedInDiff,
-          })),
-        },
-        opts.token
-      );
-
-      if (uploadRes.ok) {
-        logger.success(`Uploaded scan ${uploadRes.scanId || ''} to ${opts.upload}`);
-      } else {
-        logger.warn(`Failed to upload scan: ${uploadRes.error}`);
-      }
-    }
+    await uploadPipelineResult(targetPath, result, opts);
   }
 }
 
@@ -248,8 +303,9 @@ program
   .option('-e, --extensions <exts...>', 'Custom file extensions to include')
   .option('--ignore <patterns...>', 'Additional ignore patterns')
   .option('--max-file-size <kb>', 'Maximum file size in KB to analyze (default: 1024)', (val) => parseInt(val, 10))
-  .option('--upload <url>', 'Upload scan summary to AntiSlop dashboard URL')
-  .option('--token <token>', 'API token for dashboard upload')
+  .option('--upload [url]', 'Upload scan results to AntiSlop dashboard (defaults to ANTISLOP_DASHBOARD_URL or http://localhost:3000)')
+  .option('--dashboard-url <url>', 'Dashboard base URL when using --upload without an inline URL')
+  .option('--token <token>', 'Dashboard sync token (prefer ANTISLOP_TOKEN env var to avoid shell history)')
   .option('--project <name>', 'Project name for uploaded dashboard scan')
   .option('--fail-on-error', 'Exit non-zero if error-severity issues are found', false)
   .option('--validate', 'Run opt-in local code validation before slop scanning (requires --authorize-validation)', false)
@@ -262,6 +318,8 @@ program
   .option('--verbose', 'Show detailed diagnostic timings and worker logs', false)
   .action(async (targetPath = '.', options) => {
     try {
+      const uploadUrl =
+        typeof options.upload === 'string' ? options.upload : options.dashboardUrl;
       const result = await runScanPipeline({
         targetPath,
         output: options.output,
@@ -276,7 +334,7 @@ program
         includeExtensions: options.extensions,
         ignorePatterns: options.ignore,
         maxFileSizeKb: options.maxFileSize,
-        uploadUrl: options.upload,
+        uploadUrl,
         apiToken: options.token,
         projectName: options.project,
         validate: Boolean(options.validate),
@@ -314,11 +372,14 @@ program
   .option('--enforce-gate', 'Exit with code 1 if CI/CD quality gate fails', true)
   .option('-f, --format <format>', 'Output format: github-pr | json | sarif | terminal', 'github-pr')
   .option('-o, --output <file>', 'Write report to file')
-  .option('--upload <url>', 'Upload PR scan telemetry to AntiSlop dashboard')
-  .option('--token <token>', 'Dashboard API token')
+  .option('--upload [url]', 'Upload PR scan telemetry to AntiSlop dashboard')
+  .option('--dashboard-url <url>', 'Dashboard base URL when using --upload without an inline URL')
+  .option('--token <token>', 'Dashboard API token (defaults to ANTISLOP_TOKEN)')
   .option('--project <name>', 'Project name for dashboard')
   .action(async (targetPath = '.', options) => {
     try {
+      const uploadUrl =
+        typeof options.upload === 'string' ? options.upload : options.dashboardUrl;
       const result = await runScanPipeline({
         targetPath,
         baseRef: options.base,
@@ -331,7 +392,7 @@ program
         githubRepo: options.repo,
         prNumber: options.pr,
         githubToken: options.githubToken,
-        uploadUrl: options.upload,
+        uploadUrl,
         apiToken: options.token,
         projectName: options.project,
       });
@@ -356,7 +417,9 @@ program
   .option('--max-debt-hours <n>', 'Maximum allowed estimated debt hours', (v) => parseFloat(v))
   .option('--base <ref>', 'Optional git base ref for diff scoping')
   .option('--config <file>', 'Path to .antislop.json config')
-  .option('--upload <url>', 'Upload gate result to AntiSlop dashboard')
+  .option('--upload [url]', 'Upload gate result to AntiSlop dashboard')
+  .option('--dashboard-url <url>', 'Dashboard base URL when using --upload without an inline URL')
+  .option('--token <token>', 'Dashboard API token (defaults to ANTISLOP_TOKEN)')
   .option('--project <name>', 'Project name for dashboard')
   .action(async (targetPath = '.', options) => {
     try {
@@ -365,6 +428,8 @@ program
       if (options.maxNewErrors !== undefined) gateOverrides.maxNewErrors = options.maxNewErrors;
       if (options.maxDebtHours !== undefined) gateOverrides.maxMaintenanceHours = options.maxDebtHours;
 
+      const uploadUrl =
+        typeof options.upload === 'string' ? options.upload : options.dashboardUrl;
       const result = await runScanPipeline({
         targetPath,
         baseRef: options.base,
@@ -372,13 +437,16 @@ program
         configPath: options.config,
         enforceGate: true,
         gateOverrides,
-        uploadUrl: options.upload,
+        uploadUrl,
+        apiToken: options.token,
         projectName: options.project,
       });
 
       await handlePipelineOutputs(targetPath, result, {
         format: 'terminal',
         upload: options.upload,
+        dashboardUrl: options.dashboardUrl,
+        token: options.token,
         project: options.project,
       });
 

@@ -22,7 +22,7 @@ export default function DocsLandingPage() {
           Build cleaner AI-assisted codebases. AntiSlop.dev detects problematic patterns commonly introduced during AI-assisted development and provides actionable information for fixing them.
         </p>
         <div className="flex flex-wrap gap-4">
-          <Link href="/docs/installation" className="px-5 py-2.5 bg-white text-black font-mono font-bold text-xs rounded hover:bg-white/90 transition-colors shadow-[0_0_15px_rgba(255,255,255,0.2)]">
+          <Link href="/docs/installation" className="px-5 py-2.5 bg-white text-black font-mono font-bold text-xs rounded hover:bg-white/90 transition-colors">
             Get Started -&gt;
           </Link>
           <a href="https://github.com/antislop/antislop" target="_blank" rel="noopener noreferrer" className="px-5 py-2.5 bg-[#111] border border-white/10 text-white font-mono text-xs rounded hover:bg-white/5 transition-colors">
