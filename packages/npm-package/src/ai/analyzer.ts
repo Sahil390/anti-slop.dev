@@ -39,15 +39,41 @@ export interface AiScanError {
   readonly error: string;
 }
 
+export interface AiCoverageMetrics {
+  readonly totalEligibleFiles: number;
+  readonly selectedFiles: number;
+  readonly attemptedFiles: number;
+  readonly successfulFiles: number;
+  readonly failedFiles: number;
+  readonly skippedFiles: number;
+  readonly coveragePercent: number;
+  readonly deep: boolean;
+  readonly localBypassed: boolean;
+  readonly quotaExhausted?: boolean;
+  readonly stoppedReason?: string;
+}
+
+export interface AiProgressEvent {
+  readonly phase: 'start' | 'file' | 'retry' | 'done';
+  readonly file?: string;
+  readonly completed: number;
+  readonly total: number;
+  readonly status?: 'running' | 'ok' | 'error' | 'skipped';
+  readonly message?: string;
+  readonly elapsedMs: number;
+}
+
 export interface AiScanReport {
   readonly consented: boolean;
   readonly model: string;
   readonly mode: 'unified' | 'skills' | 'category';
   readonly selectedSkills: readonly string[];
   readonly hotspotFiles: readonly string[];
+  readonly cleanSampleFiles?: readonly string[];
   readonly analyzedFiles: readonly AiHotspotFileReport[];
   readonly findings: readonly AiSkillFinding[];
   readonly errors: readonly AiScanError[];
+  readonly coverage?: AiCoverageMetrics;
   readonly durationMs: number;
 }
 
@@ -61,8 +87,15 @@ export interface RunAiHotspotAnalysisOptions {
   readonly model?: string;
   readonly apiKey?: string;
   readonly maxFiles?: number;
+  /** Optional bounded sample count of clean files to audit alongside hotspots (default: 0). */
+  readonly maxCleanFiles?: number;
+  /** Inspect every eligible source file (including clean files), ignoring bounded limits. */
+  readonly deep?: boolean;
+  /** True when local detection stage was skipped, enabling AI-only selection without local hotspots. */
+  readonly localSkipped?: boolean;
   readonly pacingMs?: number;
   readonly logger?: (message: string) => void;
+  readonly onProgress?: (event: AiProgressEvent) => void;
 }
 
 export function requireAiConsent(consent?: boolean): void {
@@ -145,6 +178,109 @@ export function selectAiHotspots(
   }
 
   return [];
+}
+
+/**
+ * Select bounded targets combining local hotspots with optional clean source files
+ * (used by CLI hybrid scanning; preserves hotspot-only defaults when maxCleanFiles <= 0).
+ */
+export function selectHybridAiTargets(
+  discoveredFiles: readonly DiscoveredFile[],
+  localIssues: readonly SlopIssue[],
+  localScore: SlopScoreBreakdown,
+  maxFiles: number = DEFAULT_AI_MAX_HOTSPOTS,
+  maxCleanFiles: number = 0,
+  modeOpts?: { readonly deep?: boolean; readonly localSkipped?: boolean }
+): { targets: SelectedHotspot[]; hotspotPaths: string[]; cleanPaths: string[] } {
+  const limit =
+    typeof maxFiles === 'number' && Number.isFinite(maxFiles) && maxFiles > 0
+      ? Math.floor(maxFiles)
+      : DEFAULT_AI_MAX_HOTSPOTS;
+  const cleanLimit =
+    typeof maxCleanFiles === 'number' && Number.isFinite(maxCleanFiles) && maxCleanFiles > 0
+      ? Math.floor(maxCleanFiles)
+      : 0;
+
+  if (modeOpts?.deep) {
+    const allHotspots = modeOpts.localSkipped
+      ? []
+      : selectAiHotspots(
+          discoveredFiles,
+          localIssues,
+          localScore,
+          discoveredFiles.length || limit
+        );
+    const hotspotRelSet = new Set(allHotspots.map((h) => normalizePath(h.file.relativePath)));
+    const remainingClean = discoveredFiles
+      .filter((f) => !hotspotRelSet.has(normalizePath(f.relativePath)))
+      .sort((a, b) => a.relativePath.localeCompare(b.relativePath))
+      .map((file) => ({ file, localIssueCount: 0 }));
+
+    return {
+      targets: [...allHotspots, ...remainingClean],
+      hotspotPaths: allHotspots.map((h) => h.file.relativePath),
+      cleanPaths: remainingClean.map((c) => c.file.relativePath),
+    };
+  }
+
+  if (modeOpts?.localSkipped) {
+    const boundedClean = [...discoveredFiles]
+      .sort((a, b) => a.relativePath.localeCompare(b.relativePath))
+      .slice(0, limit)
+      .map((file) => ({ file, localIssueCount: 0 }));
+    return {
+      targets: boundedClean,
+      hotspotPaths: [],
+      cleanPaths: boundedClean.map((c) => c.file.relativePath),
+    };
+  }
+
+  if (cleanLimit === 0) {
+    const hotspots = selectAiHotspots(discoveredFiles, localIssues, localScore, limit);
+    return {
+      targets: hotspots,
+      hotspotPaths: hotspots.map((h) => h.file.relativePath),
+      cleanPaths: [],
+    };
+  }
+
+  const allHotspots = selectAiHotspots(
+    discoveredFiles,
+    localIssues,
+    localScore,
+    discoveredFiles.length || limit
+  );
+  const hotspotRelSet = new Set(allHotspots.map((h) => normalizePath(h.file.relativePath)));
+  const cleanCandidates = discoveredFiles
+    .filter((f) => !hotspotRelSet.has(normalizePath(f.relativePath)))
+    .sort((a, b) => a.relativePath.localeCompare(b.relativePath));
+
+  const cleanBudget =
+    cleanCandidates.length > 0
+      ? Math.min(cleanLimit, cleanCandidates.length, limit)
+      : 0;
+  const hotspotBudget = Math.max(0, limit - (allHotspots.length > 0 && cleanBudget > 0 ? Math.min(cleanBudget, Math.max(1, Math.floor(limit / 3))) : cleanBudget));
+
+  const chosenHotspots = allHotspots.slice(0, hotspotBudget);
+  const remaining = Math.max(0, limit - chosenHotspots.length);
+  const chosenClean = cleanCandidates.slice(0, Math.min(cleanLimit, remaining)).map((file) => ({
+    file,
+    localIssueCount: 0,
+  }));
+
+  // If clean candidates didn't fill the remaining budget, top up with additional hotspots
+  const stillRemaining = Math.max(0, limit - chosenHotspots.length - chosenClean.length);
+  const extraHotspots = allHotspots.slice(
+    chosenHotspots.length,
+    chosenHotspots.length + stillRemaining
+  );
+  const finalHotspots = [...chosenHotspots, ...extraHotspots];
+
+  return {
+    targets: [...finalHotspots, ...chosenClean],
+    hotspotPaths: finalHotspots.map((h) => h.file.relativePath),
+    cleanPaths: chosenClean.map((c) => c.file.relativePath),
+  };
 }
 
 function resolveSkillSelection(
@@ -233,8 +369,16 @@ function resolveSkillSelection(
   };
 }
 
+function isQuotaOrAuthAbortError(message: string): boolean {
+  return (
+    /(?:429|RESOURCE_EXHAUSTED|quota|rate limit|Failed to generate content after retries|API_KEY_INVALID|Invalid Gemini API key|Authentication error \(401\))/i.test(
+      message
+    )
+  );
+}
+
 /**
- * Run optional consent-gated Gemini AI analysis on hotspot files identified by local scan,
+ * Run optional consent-gated Gemini AI analysis on selected hotspot/clean files,
  * reusing the compiled VS Code extension's GeminiService, SkillManager, models, and 7 skills.
  */
 export async function runAiHotspotAnalysis(
@@ -245,10 +389,21 @@ export async function runAiHotspotAnalysis(
   const start = performance.now();
   const { geminiClient, skills } = loadExtensionAiModules();
 
+  const forwardRetryOrLog = (msg: string) => {
+    options.logger?.(msg);
+    options.onProgress?.({
+      phase: 'retry',
+      completed: 0,
+      total: 0,
+      message: msg,
+      elapsedMs: Math.round(performance.now() - start),
+    });
+  };
+
   configureCliVscodeRuntime({
     geminiApiKey: options.apiKey,
     model: options.model,
-    logger: options.logger,
+    logger: forwardRetryOrLog,
   });
 
   const context = createCliExtensionContext();
@@ -269,28 +424,64 @@ export async function runAiHotspotAnalysis(
     options.category
   );
 
-  const hotspots = selectAiHotspots(
+  const deep = Boolean(options.deep);
+  const localSkipped = Boolean(options.localSkipped);
+  const { targets: hotspots, hotspotPaths, cleanPaths } = selectHybridAiTargets(
     options.discoveredFiles,
     options.localIssues,
     options.localScore,
-    options.maxFiles
+    options.maxFiles,
+    options.maxCleanFiles ?? 0,
+    { deep, localSkipped }
   );
 
+  const totalEligibleFiles = options.discoveredFiles.length;
+  const totalSelected = hotspots.length;
   const analyzedFiles: AiHotspotFileReport[] = [];
   const allFindings: AiSkillFinding[] = [];
   const errors: AiScanError[] = [];
+  let attemptedFiles = 0;
+  let successfulFiles = 0;
+  let failedFiles = 0;
+  let quotaExhausted = false;
+  let stoppedReason: string | undefined;
+
+  options.onProgress?.({
+    phase: 'start',
+    completed: 0,
+    total: totalSelected,
+    elapsedMs: Math.round(performance.now() - start),
+  });
 
   for (let i = 0; i < hotspots.length; i++) {
     const hotspot = hotspots[i];
     const relPath = hotspot.file.relativePath;
+    attemptedFiles += 1;
+
+    options.onProgress?.({
+      phase: 'file',
+      file: relPath,
+      completed: i,
+      total: totalSelected,
+      status: 'running',
+      elapsedMs: Math.round(performance.now() - start),
+    });
 
     let code: string;
     try {
       code = fs.readFileSync(hotspot.file.absolutePath, 'utf-8');
     } catch (err) {
-      errors.push({
+      failedFiles += 1;
+      const errMsg = err instanceof Error ? err.message : String(err);
+      errors.push({ file: relPath, error: errMsg });
+      options.onProgress?.({
+        phase: 'file',
         file: relPath,
-        error: err instanceof Error ? err.message : String(err),
+        completed: i + 1,
+        total: totalSelected,
+        status: 'error',
+        message: errMsg,
+        elapsedMs: Math.round(performance.now() - start),
       });
       continue;
     }
@@ -301,7 +492,7 @@ export async function runAiHotspotAnalysis(
         skillAnalysis = await skillManager.analyzeUnified(
           code,
           relPath,
-          options.logger
+          forwardRetryOrLog
         );
       } else if (selection.mode === 'category' && selection.category) {
         skillAnalysis = await skillManager.analyzeByCategory(
@@ -338,27 +529,81 @@ export async function runAiHotspotAnalysis(
         results: skillAnalysis.results,
         findings: fileFindings,
       });
+      successfulFiles += 1;
+
+      options.onProgress?.({
+        phase: 'file',
+        file: relPath,
+        completed: i + 1,
+        total: totalSelected,
+        status: 'ok',
+        elapsedMs: Math.round(performance.now() - start),
+      });
 
       if (options.pacingMs && options.pacingMs > 0 && i < hotspots.length - 1) {
         await new Promise((resolve) => setTimeout(resolve, options.pacingMs));
       }
     } catch (err) {
+      failedFiles += 1;
+      const errMsg = err instanceof Error ? err.message : String(err);
       errors.push({
         file: relPath,
-        error: err instanceof Error ? err.message : String(err),
+        error: errMsg,
       });
+      options.onProgress?.({
+        phase: 'file',
+        file: relPath,
+        completed: i + 1,
+        total: totalSelected,
+        status: 'error',
+        message: errMsg,
+        elapsedMs: Math.round(performance.now() - start),
+      });
+
+      if (isQuotaOrAuthAbortError(errMsg)) {
+        quotaExhausted = true;
+        stoppedReason = errMsg;
+        break;
+      }
     }
   }
+
+  const skippedFiles = Math.max(0, totalEligibleFiles - attemptedFiles);
+  const coveragePercent =
+    totalEligibleFiles > 0
+      ? Number(((successfulFiles / totalEligibleFiles) * 100).toFixed(1))
+      : 0;
+  const durationMs = Math.round(performance.now() - start);
+
+  options.onProgress?.({
+    phase: 'done',
+    completed: successfulFiles,
+    total: totalSelected,
+    elapsedMs: durationMs,
+  });
 
   return {
     consented: true,
     model: activeModel,
     mode: selection.mode,
     selectedSkills: selection.resolvedNames,
-    hotspotFiles: hotspots.map((h) => h.file.relativePath),
+    hotspotFiles: hotspotPaths,
+    ...(cleanPaths.length > 0 ? { cleanSampleFiles: cleanPaths } : {}),
     analyzedFiles,
     findings: allFindings,
     errors,
-    durationMs: Math.round(performance.now() - start),
+    coverage: {
+      totalEligibleFiles,
+      selectedFiles: totalSelected,
+      attemptedFiles,
+      successfulFiles,
+      failedFiles,
+      skippedFiles,
+      coveragePercent,
+      deep,
+      localBypassed: localSkipped,
+      ...(quotaExhausted ? { quotaExhausted, stoppedReason } : {}),
+    },
+    durationMs,
   };
 }

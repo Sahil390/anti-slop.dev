@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   configureCliVscodeRuntime,
   createCliExtensionContext,
@@ -19,12 +19,32 @@ const DIST_CLI_PATH = path.join(PACKAGE_ROOT, 'dist', 'cli.js');
 const DIST_EXTENSION_AI_DIR = path.join(PACKAGE_ROOT, 'dist', 'extension-ai');
 const TEMP_DIRS: string[] = [];
 const ORIGINAL_FETCH = globalThis.fetch;
+const ORIGINAL_ENV_KEYS = [
+  'GEMINI_API_KEY',
+  'GOOGLE_API_KEY',
+  'ANTISLOP_HOME',
+  'ANTISLOP_AI_CONSENT_FILE',
+  'ANTISLOP_COMMAND_AUTH_FILE',
+] as const;
+let savedEnvSnapshot: Record<string, string | undefined> = {};
 
 function createTempDir(prefix: string): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
   TEMP_DIRS.push(dir);
   return dir;
 }
+
+beforeEach(() => {
+  savedEnvSnapshot = {};
+  for (const key of ORIGINAL_ENV_KEYS) {
+    savedEnvSnapshot[key] = process.env[key];
+    delete process.env[key];
+  }
+  const isolatedHome = createTempDir('antislop-int002-home-');
+  process.env.ANTISLOP_HOME = isolatedHome;
+  process.env.ANTISLOP_AI_CONSENT_FILE = path.join(isolatedHome, 'consent.json');
+  process.env.ANTISLOP_COMMAND_AUTH_FILE = path.join(isolatedHome, 'command-auth.json');
+});
 
 function makeGeminiResponse(payload: unknown): Response {
   return new Response(
@@ -49,8 +69,13 @@ afterEach(() => {
   globalThis.fetch = ORIGINAL_FETCH;
   vi.restoreAllMocks();
   resetCliVscodeRuntime();
-  delete process.env.GEMINI_API_KEY;
-  delete process.env.GOOGLE_API_KEY;
+  for (const key of ORIGINAL_ENV_KEYS) {
+    if (savedEnvSnapshot[key] === undefined) {
+      delete process.env[key];
+    } else {
+      process.env[key] = savedEnvSnapshot[key];
+    }
+  }
   for (const dir of TEMP_DIRS.splice(0, TEMP_DIRS.length)) {
     try {
       fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
@@ -141,13 +166,16 @@ describe('INTEGRATION-002: build-time reuse of extension AI modules in CLI', () 
     expect(fetchSpy).not.toHaveBeenCalled();
 
     // CLI without --ai-consent must refuse with exit code 1 before any scan/network call
+    const isolatedEnv = { ...process.env };
+    delete isolatedEnv.GEMINI_API_KEY;
+    delete isolatedEnv.GOOGLE_API_KEY;
     let cliFailed = false;
     let cliErrOutput = '';
     try {
       execFileSync(
         process.execPath,
         [DIST_CLI_PATH, 'scan', dir, '--ai'],
-        { cwd: PACKAGE_ROOT, encoding: 'utf-8', stdio: 'pipe' }
+        { cwd: PACKAGE_ROOT, encoding: 'utf-8', stdio: 'pipe', env: isolatedEnv }
       );
     } catch (err: any) {
       cliFailed = true;

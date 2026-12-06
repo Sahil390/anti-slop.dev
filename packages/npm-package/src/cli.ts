@@ -2,6 +2,7 @@
 import path from 'node:path';
 import { Command } from 'commander';
 import type { OutputFormat, QualityGateConfig } from '@anti-slop/shared';
+import { executeCliHybridScan, isCiEnvironment } from './cli-hybrid';
 import { runScanPipeline, type PipelineResult } from './orchestrator.js';
 import {
   renderAiTerminalReport,
@@ -9,6 +10,12 @@ import {
   renderTerminalReport,
   renderValidationTerminalReport,
 } from './reporter/terminal';
+import { generateHtmlReport, writeHtmlReport, type HtmlReportInput } from './reporter/html';
+import {
+  groupHybridFindings,
+  type CliStageSummary,
+  type GroupedHybridReport,
+} from './reporter/hybrid';
 import { writeMarkdownReport } from './reporter/markdown';
 import { generateJsonReport, writeJsonReport } from './reporter/json';
 import { writeSarifReport } from './reporter/sarif';
@@ -30,6 +37,11 @@ program
 interface PipelineOutputOptions {
   format?: string;
   output?: string;
+  html?: boolean;
+  autoHtml?: boolean;
+  aiFallbackWarning?: string;
+  localSkipped?: boolean;
+  stages?: CliStageSummary;
   upload?: string | boolean;
   dashboardUrl?: string;
   token?: string;
@@ -135,12 +147,47 @@ async function uploadPipelineResult(
   );
 }
 
+function buildCliHtmlContent(
+  targetPath: string,
+  result: PipelineResult,
+  opts: PipelineOutputOptions,
+  groupedReport?: GroupedHybridReport
+): string {
+  const aiMs = result.ai?.durationMs ?? 0;
+  const compileMs = opts.stages?.compile.durationMs ?? result.validation?.durationMs ?? 0;
+  const localMs = opts.localSkipped ? 0 : result.totalDurationMs;
+  const htmlInput: HtmlReportInput = {
+    targetPath,
+    totalFiles: result.totalProcessedFiles,
+    durationMs: compileMs + localMs + aiMs,
+    compileDurationMs: compileMs,
+    localDurationMs: localMs,
+    aiDurationMs: aiMs,
+    localSkipped: opts.localSkipped,
+    stages: opts.stages,
+    score: result.score,
+    metrics: result.metrics,
+    issues: result.issues,
+    gateResult: result.gateResult,
+    maintenanceImpact: result.maintenanceImpact,
+    aiAttribution: result.aiAttribution,
+    validation: result.validation,
+    ai: result.ai,
+    aiFallbackWarning: opts.aiFallbackWarning,
+    groupedReport,
+  };
+  return generateHtmlReport(htmlInput);
+}
+
 async function handlePipelineOutputs(
   targetPath: string,
   result: PipelineResult,
   opts: PipelineOutputOptions
 ) {
-  const format = (opts.format || 'terminal') as OutputFormat;
+  const format = (opts.format || 'terminal') as OutputFormat | 'html';
+  const groupedReport = result.ai
+    ? groupHybridFindings(result.issues, result.ai.findings, { targetPath })
+    : undefined;
 
   if (result.fixResult) {
     if (result.fixResult.rolledBack) {
@@ -156,7 +203,14 @@ async function handlePipelineOutputs(
     }
   }
 
-  if (result.discovery.totalCount > 0 || result.shadow || result.validation || result.ai) {
+  if (
+    result.discovery.totalCount > 0 ||
+    result.shadow ||
+    result.validation ||
+    result.ai ||
+    opts.localSkipped ||
+    opts.stages
+  ) {
     const jsonString = generateJsonReport(
       result.issues,
       result.totalProcessedFiles,
@@ -173,6 +227,8 @@ async function handlePipelineOutputs(
         ...(result.validation ? { validation: result.validation } : {}),
         ...(result.shadow ? { shadow: result.shadow } : {}),
         ...(result.ai ? { ai: result.ai } : {}),
+        ...(opts.localSkipped !== undefined ? { localSkipped: opts.localSkipped } : {}),
+        ...(opts.stages ? { stages: opts.stages } : {}),
       }
     );
 
@@ -183,6 +239,10 @@ async function handlePipelineOutputs(
       } else {
         console.log(jsonString);
       }
+    } else if (format === 'html') {
+      const htmlContent = buildCliHtmlContent(targetPath, result, opts, groupedReport);
+      const htmlPath = writeHtmlReport(htmlContent, opts.output || 'antislop-report.html');
+      logger.success(`HTML report written to ${htmlPath}`);
     } else if (format === 'sarif') {
       const sarifPath = writeSarifReport(result.issues, opts.output || 'antislop.sarif');
       logger.success(`SARIF report written to ${sarifPath}`);
@@ -217,7 +277,15 @@ async function handlePipelineOutputs(
         result.totalProcessedFiles,
         result.totalDurationMs,
         result.score,
-        result.metrics
+        result.metrics,
+        {
+          targetPath,
+          ...(groupedReport ? { groupedReport } : {}),
+          ...(opts.aiFallbackWarning ? { aiFallbackWarning: opts.aiFallbackWarning } : {}),
+          ...(opts.localSkipped !== undefined ? { localSkipped: opts.localSkipped } : {}),
+          ...(opts.stages ? { stages: opts.stages } : {}),
+          ...(result.ai?.coverage ? { aiCoverage: result.ai.coverage } : {}),
+        }
       );
 
       if (
@@ -240,7 +308,7 @@ async function handlePipelineOutputs(
         renderShadowTerminalReport(result.shadow);
       }
 
-      if (result.ai) {
+      if (result.ai && !groupedReport) {
         renderAiTerminalReport(result.ai);
       }
 
@@ -255,6 +323,15 @@ async function handlePipelineOutputs(
           result.metrics
         );
         logger.success(`Report written to ${reportPath}`);
+      } else if (
+        format === 'terminal' &&
+        opts.autoHtml !== false &&
+        opts.html !== false &&
+        !isCiEnvironment()
+      ) {
+        const htmlContent = buildCliHtmlContent(targetPath, result, opts, groupedReport);
+        const htmlPath = writeHtmlReport(htmlContent, 'antislop-report.html');
+        logger.info(`Visual HTML report written to ${htmlPath}`);
       }
     }
 
@@ -298,7 +375,8 @@ program
   .command('scan [path]')
   .description('Scan a workspace or file for AI slop, security risks, and architecture issues')
   .option('-o, --output <file>', 'Output report file path')
-  .option('-f, --format <format>', 'Output format: terminal | markdown | json | sarif | github-pr', 'terminal')
+  .option('-f, --format <format>', 'Output format: terminal | html | markdown | json | sarif | github-pr', 'terminal')
+  .option('--no-html', 'Disable automatic antislop-report.html generation on interactive scans')
   .option('--fix', 'Apply deterministic AST fixes in place (0 AI calls)', false)
   .option('--verify', 'Run project verifyCommands after --fix and roll back on failure', false)
   .option('--base <ref>', 'Git base ref for diff-aware PR debt attribution (e.g. origin/main)')
@@ -314,16 +392,23 @@ program
   .option('--token <token>', 'Dashboard sync token (prefer ANTISLOP_TOKEN env var to avoid shell history)')
   .option('--project <name>', 'Project name for uploaded dashboard scan')
   .option('--fail-on-error', 'Exit non-zero if error-severity issues are found', false)
+  .option('-s, --skip <stages...>', 'Skip pipeline stages: compile, local, ai, or combinations like compile+ai')
   .option('--validate', 'Run opt-in local code validation before slop scanning (requires --authorize-validation)', false)
   .option('--authorize-validation', 'Explicitly authorize execution of project-local validation commands', false)
+  .option('--save-validation-auth', 'Persist explicit project-local validation command authorization', false)
+  .option('--revoke-validation-auth', 'Revoke persisted project-local validation command authorization', false)
   .option('--validate-cmd <cmds...>', 'Explicit project-local validation command(s) to execute')
-  .option('--validate-timeout <ms>', 'Validation command timeout in milliseconds (default: 30000)', (val) => parseInt(val, 10))
+  .option('--validate-timeout <ms>', 'Validation command timeout in milliseconds (default: 120000)', (val) => parseInt(val, 10))
   .option('--ai', 'Run opt-in Gemini AI hotspot audit using extension skills (requires --ai-consent; offline default)', false)
-  .option('--ai-consent', 'Explicitly consent to sending hotspot source code to Google Gemini', false)
+  .option('--ai-consent', 'Explicitly consent to sending source code to Google Gemini', false)
+  .option('--save-ai-consent', 'Persist explicit Gemini AI consent for future CLI scans', false)
+  .option('--revoke-ai-consent', 'Revoke persisted Gemini AI consent', false)
+  .option('--deep', 'Analyze every eligible source file with Gemini AI (including locally clean files)', false)
+  .option('--offline', 'Force offline local-only scanning (disable automatic AI audit)', false)
   .option('--ai-skills <skills...>', 'Extension AI skills to run ("unified", "all", or skill names)')
   .option('--ai-category <category>', 'Run extension AI skills matching a category (e.g. Security, ChatGPT, UI)')
   .option('--ai-model <model>', 'Gemini model ID resolved via extension model matrix (default: gemini-3.8-flash)')
-  .option('--ai-max-files <count>', 'Maximum local hotspot files sent to Gemini (default: 5)', (val) => parseInt(val, 10))
+  .option('--ai-max-files <count>', 'Maximum files sent to Gemini (default: 5)', (val) => parseInt(val, 10))
   .option('--shadow', 'Run experimental declarative rules in isolated shadow mode', false)
   .option('--shadow-pack <file>', 'Path to custom declarative shadow rule pack JSON')
   .option('--dry-run', 'Run Stage 1 discovery without full analysis', false)
@@ -332,10 +417,11 @@ program
     try {
       const uploadUrl =
         typeof options.upload === 'string' ? options.upload : options.dashboardUrl;
-      const result = await runScanPipeline({
+      const requestedFormat = (options.format || 'terminal') as OutputFormat | 'html';
+      const { result, aiFallbackWarning, localSkipped, stages } = await executeCliHybridScan({
         targetPath,
         output: options.output,
-        format: options.format,
+        format: requestedFormat,
         fix: Boolean(options.fix),
         verify: Boolean(options.verify),
         baseRef: options.base,
@@ -349,12 +435,20 @@ program
         uploadUrl,
         apiToken: options.token,
         projectName: options.project,
+        skip: options.skip,
         validate: Boolean(options.validate),
         authorizeCommands: Boolean(options.authorizeValidation),
+        saveValidationAuth: Boolean(options.saveValidationAuth),
+        revokeValidationAuth: Boolean(options.revokeValidationAuth),
         validateCommands: options.validateCmd,
         validateTimeoutMs: options.validateTimeout,
         ai: Boolean(options.ai),
         aiConsent: Boolean(options.aiConsent),
+        saveAiConsent: Boolean(options.saveAiConsent),
+        revokeAiConsent: Boolean(options.revokeAiConsent),
+        deep: Boolean(options.deep),
+        offline: Boolean(options.offline),
+        showProgress: requestedFormat === 'terminal' || requestedFormat === 'html',
         aiSkills: options.aiSkills,
         aiCategory: options.aiCategory,
         aiModel: options.aiModel,
@@ -366,7 +460,13 @@ program
       });
 
       if (options.dryRun) return;
-      await handlePipelineOutputs(targetPath, result, options);
+      await handlePipelineOutputs(targetPath, result, {
+        ...options,
+        autoHtml: true,
+        localSkipped,
+        stages,
+        ...(aiFallbackWarning ? { aiFallbackWarning } : {}),
+      });
 
       if (options.failOnError && result.issues.some((i) => i.severity === 'error')) {
         process.exit(1);
@@ -415,7 +515,10 @@ program
         projectName: options.project,
       });
 
-      await handlePipelineOutputs(targetPath, result, options);
+      await handlePipelineOutputs(targetPath, result, {
+        ...options,
+        autoHtml: false,
+      });
 
       if (options.enforceGate && !result.gateResult.passed) {
         logger.error('Quality gate BLOCKED this PR.');
@@ -462,6 +565,7 @@ program
 
       await handlePipelineOutputs(targetPath, result, {
         format: 'terminal',
+        autoHtml: false,
         upload: options.upload,
         dashboardUrl: options.dashboardUrl,
         token: options.token,

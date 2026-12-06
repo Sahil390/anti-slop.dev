@@ -10,6 +10,7 @@ import type {
 } from '@anti-slop/shared';
 import type { AiScanReport } from '../ai';
 import type { CodeValidationReport } from '../validation';
+import type { CliStageSummary } from './hybrid';
 import type {
   ShadowDiagnostic,
   ShadowIncompleteFile,
@@ -41,6 +42,8 @@ export interface JsonScanReport {
   validation?: CodeValidationReport;
   shadow?: ShadowScanReport;
   ai?: AiScanReport;
+  localSkipped?: boolean;
+  stages?: CliStageSummary;
 }
 
 export function generateJsonReport(
@@ -59,6 +62,8 @@ export function generateJsonReport(
     validation?: CodeValidationReport;
     shadow?: ShadowScanReport;
     ai?: AiScanReport;
+    localSkipped?: boolean;
+    stages?: CliStageSummary;
   }
 ): string {
   const hasIncompleteProduction = Boolean(
@@ -95,6 +100,8 @@ export function generateJsonReport(
     ...(extras?.validation ? { validation: extras.validation } : {}),
     ...(extras?.shadow ? { shadow: extras.shadow } : {}),
     ...(extras?.ai ? { ai: extras.ai } : {}),
+    ...(extras?.localSkipped !== undefined ? { localSkipped: extras.localSkipped } : {}),
+    ...(extras?.stages ? { stages: extras.stages } : {}),
   };
 
   return JSON.stringify(payload, null, 2);

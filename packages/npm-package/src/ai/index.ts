@@ -4,13 +4,26 @@ export {
   requireAiConsent,
   runAiHotspotAnalysis,
   selectAiHotspots,
+  selectHybridAiTargets,
+  type AiCoverageMetrics,
   type AiHotspotFileReport,
+  type AiProgressEvent,
   type AiScanError,
   type AiScanReport,
   type AiSkillFinding,
   type RunAiHotspotAnalysisOptions,
   type SelectedHotspot,
 } from './analyzer';
+export {
+  readPersistentAiConsent,
+  readProjectCommandAuthorization,
+  resolveCliConsentFilePath,
+  resolveCommandAuthFilePath,
+  writePersistentAiConsent,
+  writeProjectCommandAuthorization,
+  type PersistentAiConsentRecord,
+  type ProjectCommandAuthorizationRecord,
+} from './consent';
 export {
   loadExtensionAiModules,
   resolveExtensionAiDir,
