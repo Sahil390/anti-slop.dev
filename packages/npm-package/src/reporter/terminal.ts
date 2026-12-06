@@ -6,6 +6,7 @@ import type {
   SlopSeverity,
   SlopScoreBreakdown,
 } from '@anti-slop/shared';
+import type { ShadowScanReport } from '../workers/shadow-contracts';
 
 const CATEGORY_LABELS: Record<SlopCategory, string> = {
   artifact: 'Artifact Debris',
@@ -125,4 +126,51 @@ export function renderTerminalReport(
     );
   }
   console.log('');
+}
+
+/**
+ * Render experimental declarative shadow-mode results in a separate terminal section.
+ */
+export function renderShadowTerminalReport(shadow: ShadowScanReport): void {
+  console.log(pc.dim('────────────────────────────────────────────────────'));
+  console.log(
+    pc.magenta(
+      pc.bold(
+        `Shadow Mode (${shadow.packId}@${shadow.packVersion}) [experimental · excluded from score/gates]`
+      )
+    )
+  );
+  console.log(
+    pc.dim(
+      `  Evaluated: ${shadow.evaluatedFilesCount} · Findings: ${shadow.findings.length} · Suppressed: ${shadow.suppressedFindings.length} · Skipped: ${shadow.skippedFiles.length} · Complete: ${shadow.complete ? 'yes' : 'no'}`
+    )
+  );
+  console.log('');
+
+  if (!shadow.complete || shadow.incompleteFiles.length > 0) {
+    console.log(
+      pc.yellow(
+        pc.bold(
+          `⚠ Incomplete shadow analysis (${shadow.incompleteFiles.length} file${shadow.incompleteFiles.length === 1 ? '' : 's'}) — do not treat as clean:`
+        )
+      )
+    );
+    for (const inc of shadow.incompleteFiles) {
+      console.log(pc.yellow(`  • ${inc.file} [${inc.reason}]: ${inc.message}`));
+    }
+    console.log('');
+  }
+
+  if (shadow.findings.length === 0) {
+    if (shadow.complete) {
+      console.log(pc.dim('  No experimental shadow findings.'));
+      console.log('');
+    }
+    return;
+  }
+
+  for (const finding of shadow.findings) {
+    console.log(renderIssueBlock(finding));
+    console.log('');
+  }
 }

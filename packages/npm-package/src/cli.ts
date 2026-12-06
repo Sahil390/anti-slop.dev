@@ -3,7 +3,7 @@ import path from 'node:path';
 import { Command } from 'commander';
 import type { OutputFormat, QualityGateConfig } from '@anti-slop/shared';
 import { runScanPipeline, type PipelineResult } from './orchestrator.js';
-import { renderTerminalReport } from './reporter/terminal';
+import { renderShadowTerminalReport, renderTerminalReport } from './reporter/terminal';
 import { writeMarkdownReport } from './reporter/markdown';
 import { generateJsonReport, writeJsonReport } from './reporter/json';
 import { writeSarifReport } from './reporter/sarif';
@@ -52,7 +52,7 @@ async function handlePipelineOutputs(
     }
   }
 
-  if (result.discovery.totalCount > 0) {
+  if (result.discovery.totalCount > 0 || result.shadow) {
     const jsonString = generateJsonReport(
       result.issues,
       result.totalProcessedFiles,
@@ -65,6 +65,8 @@ async function handlePipelineOutputs(
         aiAttribution: result.aiAttribution,
         maintenanceImpact: result.maintenanceImpact,
         gateResult: result.gateResult,
+        ...(result.productionAnalysis ? { productionAnalysis: result.productionAnalysis } : {}),
+        ...(result.shadow ? { shadow: result.shadow } : {}),
       }
     );
 
@@ -111,6 +113,22 @@ async function handlePipelineOutputs(
         result.score,
         result.metrics
       );
+
+      if (
+        result.productionAnalysis &&
+        (!result.productionAnalysis.complete ||
+          result.productionAnalysis.incompleteFiles.length > 0)
+      ) {
+        logger.warn(
+          `Incomplete analysis on ${result.productionAnalysis.incompleteFiles.length} file(s): ${result.productionAnalysis.incompleteFiles
+            .map((f) => `${f.file} [${f.reason}]`)
+            .join(', ')}`
+        );
+      }
+
+      if (result.shadow) {
+        renderShadowTerminalReport(result.shadow);
+      }
 
       if (format === 'markdown' || opts.output) {
         const outputPath = opts.output || 'antislop-report.md';
@@ -225,6 +243,8 @@ program
   .option('--token <token>', 'API token for dashboard upload')
   .option('--project <name>', 'Project name for uploaded dashboard scan')
   .option('--fail-on-error', 'Exit non-zero if error-severity issues are found', false)
+  .option('--shadow', 'Run experimental v0.2 declarative rules in isolated shadow mode', false)
+  .option('--shadow-pack <file>', 'Path to declarative v0.2 shadow rule pack JSON')
   .option('--dry-run', 'Run Stage 1 discovery without full analysis', false)
   .option('--verbose', 'Show detailed diagnostic timings and worker logs', false)
   .action(async (targetPath = '.', options) => {
@@ -246,6 +266,8 @@ program
         uploadUrl: options.upload,
         apiToken: options.token,
         projectName: options.project,
+        shadow: Boolean(options.shadow),
+        shadowPackPath: options.shadowPack,
         dryRun: options.dryRun,
         verbose: options.verbose || options.dryRun,
       });

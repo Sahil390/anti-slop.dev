@@ -8,6 +8,11 @@ import type {
   SlopIssue,
   SlopScoreBreakdown,
 } from '@anti-slop/shared';
+import type {
+  ShadowDiagnostic,
+  ShadowIncompleteFile,
+  ShadowScanReport,
+} from '../workers/shadow-contracts';
 
 export interface JsonScanReport {
   schemaVersion: '1.1.0';
@@ -29,6 +34,9 @@ export interface JsonScanReport {
     fixable: number;
   };
   issues: SlopIssue[];
+  incompleteFiles?: ShadowIncompleteFile[];
+  diagnostics?: ShadowDiagnostic[];
+  shadow?: ShadowScanReport;
 }
 
 export function generateJsonReport(
@@ -43,8 +51,15 @@ export function generateJsonReport(
     aiAttribution?: AiDebtAttribution;
     maintenanceImpact?: MaintenanceImpact;
     gateResult?: QualityGateResult;
+    productionAnalysis?: ShadowScanReport;
+    shadow?: ShadowScanReport;
   }
 ): string {
+  const hasIncompleteProduction = Boolean(
+    extras?.productionAnalysis &&
+      (!extras.productionAnalysis.complete ||
+        extras.productionAnalysis.incompleteFiles.length > 0)
+  );
   const payload: JsonScanReport = {
     schemaVersion: '1.1.0',
     generatedAt: new Date().toISOString(),
@@ -65,6 +80,13 @@ export function generateJsonReport(
       fixable: issues.filter((i) => Boolean(i.fix)).length,
     },
     issues,
+    ...(hasIncompleteProduction && extras?.productionAnalysis
+      ? {
+          incompleteFiles: extras.productionAnalysis.incompleteFiles,
+          diagnostics: extras.productionAnalysis.diagnostics,
+        }
+      : {}),
+    ...(extras?.shadow ? { shadow: extras.shadow } : {}),
   };
 
   return JSON.stringify(payload, null, 2);

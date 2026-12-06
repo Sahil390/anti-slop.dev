@@ -12,6 +12,15 @@ export interface FixApplicationResult {
   verificationError?: string;
 }
 
+function splitsSurrogatePair(source: string, index: number): boolean {
+  if (index <= 0 || index >= source.length) {
+    return false;
+  }
+  const prev = source.charCodeAt(index - 1);
+  const curr = source.charCodeAt(index);
+  return prev >= 0xd800 && prev <= 0xdbff && curr >= 0xdc00 && curr <= 0xdfff;
+}
+
 /**
  * Apply non-overlapping TextEdits to a source string safely.
  * Edits are sorted descending by start offset so earlier offsets remain valid.
@@ -25,7 +34,14 @@ export function applyEditsToSource(
   }
 
   const valid = edits.filter(
-    (e) => e.start >= 0 && e.end >= e.start && e.end <= source.length
+    (e) =>
+      Number.isSafeInteger(e.start) &&
+      Number.isSafeInteger(e.end) &&
+      e.start >= 0 &&
+      e.end >= e.start &&
+      e.end <= source.length &&
+      !splitsSurrogatePair(source, e.start) &&
+      !splitsSurrogatePair(source, e.end)
   );
 
   const ascending = [...valid].sort((a, b) =>

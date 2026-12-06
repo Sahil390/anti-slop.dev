@@ -105,13 +105,15 @@ describe('Artifact, Logic & Deterministic Auto-Fix', () => {
     expect(ruleIds.has('LOGIC-003')).toBe(true);
     expect(ruleIds.has('LOGIC-005')).toBe(true);
 
+    expect(res.issues.find((i) => i.ruleId === 'ARTIFACT-001')?.fix).toBeUndefined();
+
     const edits = res.issues.flatMap((i) => (i.fix ? [i.fix] : []));
-    expect(edits.length).toBe(4);
+    expect(edits.length).toBe(3);
 
     const { updatedSource, appliedCount } = applyEditsToSource(code, edits);
-    expect(appliedCount).toBe(4);
+    expect(appliedCount).toBe(3);
     expect(updatedSource).not.toContain('unusedHelper');
-    expect(updatedSource).not.toContain('console.log');
+    expect(updatedSource).toContain('console.log');
     expect(updatedSource).not.toContain('debugger');
     expect(updatedSource).not.toContain('const dead = 42');
     expect(updatedSource).toContain('return counter + 1;');

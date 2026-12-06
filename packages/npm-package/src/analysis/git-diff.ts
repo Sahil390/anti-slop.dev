@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
 import path from 'node:path';
 import type {
   AiDebtAttribution,
@@ -88,8 +89,8 @@ export function analyzeGitDiffAndAttribution(
   baseRef?: string,
   headRef: string = 'HEAD'
 ): GitDiffContext {
-  const topLevel = runGit(['rev-parse', '--show-toplevel'], targetDir)?.trim();
-  if (!topLevel) {
+  const topLevelRaw = runGit(['rev-parse', '--show-toplevel'], targetDir)?.trim();
+  if (!topLevelRaw) {
     return {
       isGitRepo: false,
       repoRoot: targetDir,
@@ -98,6 +99,7 @@ export function analyzeGitDiffAndAttribution(
       aiAttributedCommits: [],
     };
   }
+  const topLevel = canonicalizePath(topLevelRaw);
 
   let diffText = '';
   if (baseRef) {
@@ -157,13 +159,91 @@ export function analyzeGitDiffAndAttribution(
   };
 }
 
-function toRepoRelative(
+/**
+ * Canonicalize a filesystem path (resolving symlinks and Windows 8.3 short paths via realpathSync.native),
+ * gracefully handling deleted or nonexistent trailing segments without throwing.
+ */
+export function canonicalizePath(
+  targetPath: string,
+  cache?: Map<string, string>
+): string {
+  const resolved = path.resolve(targetPath);
+  const cached = cache?.get(resolved);
+  if (cached !== undefined) {
+    return cached;
+  }
+
+  const realpathFn =
+    typeof fs.realpathSync.native === 'function'
+      ? fs.realpathSync.native
+      : fs.realpathSync;
+
+  let curr = resolved;
+  const missingSegments: string[] = [];
+
+  while (true) {
+    const ancestorCached = cache?.get(curr);
+    if (ancestorCached !== undefined) {
+      const combined =
+        missingSegments.length > 0
+          ? path.join(ancestorCached, ...missingSegments.reverse())
+          : ancestorCached;
+      cache?.set(resolved, combined);
+      return combined;
+    }
+
+    try {
+      const realBase = realpathFn(curr);
+      cache?.set(curr, realBase);
+      const combined =
+        missingSegments.length > 0
+          ? path.join(realBase, ...missingSegments.reverse())
+          : realBase;
+      cache?.set(resolved, combined);
+      return combined;
+    } catch {
+      const parent = path.dirname(curr);
+      if (parent === curr) {
+        break;
+      }
+      missingSegments.push(path.basename(curr));
+      curr = parent;
+    }
+  }
+
+  cache?.set(resolved, resolved);
+  return resolved;
+}
+
+/**
+ * Resolve an issue file path to a normalized POSIX repository-relative path,
+ * or return null if the path resolves outside `repoRoot` (or equals `repoRoot`).
+ */
+export function toRepoRelative(
   issueFile: string,
   scanRoot: string,
-  repoRoot: string
-): string {
-  const abs = path.isAbsolute(issueFile) ? issueFile : path.resolve(scanRoot, issueFile);
-  return path.relative(repoRoot, abs).replace(/\\/g, '/');
+  repoRoot: string,
+  cache?: Map<string, string>
+): string | null {
+  const canonRepo = canonicalizePath(repoRoot, cache);
+  const canonScan = canonicalizePath(scanRoot, cache);
+  const abs = path.isAbsolute(issueFile)
+    ? issueFile
+    : path.resolve(canonScan, issueFile);
+  const canonFile = canonicalizePath(abs, cache);
+
+  const rel = path.relative(canonRepo, canonFile);
+  if (
+    !rel ||
+    rel === '.' ||
+    rel === '..' ||
+    rel.startsWith(`..${path.sep}`) ||
+    path.isAbsolute(rel)
+  ) {
+    return null;
+  }
+
+  return rel.replace(/\\/g, '/');
 }
 
 /**
@@ -181,18 +261,46 @@ export function tagDiffIssuesAndImpact(
   maintenanceImpact: MaintenanceImpact;
 } {
   const hasDiffScope = gitContext.isGitRepo && gitContext.changedFiles.size > 0;
+  const pathCache = hasDiffScope ? new Map<string, string>() : undefined;
+  let win32LowerChangedMap: Map<string, string> | undefined;
+
+  const resolveMatchedChangedFile = (repoRel: string): string | null => {
+    if (gitContext.changedFiles.has(repoRel)) {
+      return repoRel;
+    }
+    if (process.platform === 'win32') {
+      if (!win32LowerChangedMap) {
+        win32LowerChangedMap = new Map<string, string>();
+        for (const f of gitContext.changedFiles) {
+          win32LowerChangedMap.set(f.toLowerCase(), f);
+        }
+      }
+      return win32LowerChangedMap.get(repoRel.toLowerCase()) ?? null;
+    }
+    return null;
+  };
 
   const tagged = issues.map((issue) => {
     if (!hasDiffScope) {
       return { ...issue, introducedInDiff: false };
     }
 
-    const repoRel = toRepoRelative(issue.location.file, scanRoot, gitContext.repoRoot);
-    if (!gitContext.changedFiles.has(repoRel)) {
+    const repoRel = toRepoRelative(
+      issue.location.file,
+      scanRoot,
+      gitContext.repoRoot,
+      pathCache
+    );
+    if (!repoRel) {
       return { ...issue, introducedInDiff: false };
     }
 
-    const lineSet = gitContext.changedLinesByFile.get(repoRel);
+    const matchedFile = resolveMatchedChangedFile(repoRel);
+    if (!matchedFile) {
+      return { ...issue, introducedInDiff: false };
+    }
+
+    const lineSet = gitContext.changedLinesByFile.get(matchedFile);
     // Untracked file or cross-file issue on a modified file
     if (!lineSet || lineSet.size === 0) {
       return { ...issue, introducedInDiff: true };
