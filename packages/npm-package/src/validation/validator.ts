@@ -52,6 +52,135 @@ const DISALLOWED_INSTALL_COMMAND =
 
 const JS_SYNTAX_CHECK_EXTENSIONS = new Set(['.js', '.mjs', '.cjs']);
 
+const CJS_ESM_SYNTAX_MISMATCH =
+  /Unexpected token 'export'|Cannot use import statement outside a module|Cannot use 'import\.meta' outside a module/i;
+
+export type JsModuleType = 'module' | 'commonjs' | 'ambiguous';
+
+type ValidationStep =
+  | { readonly kind: 'command'; readonly command: string }
+  | {
+      readonly kind: 'js-syntax';
+      readonly file: string;
+      readonly moduleType: JsModuleType;
+      readonly command: string;
+    };
+
+/**
+ * Determine whether a JavaScript file has an explicit module format (.mjs, .cjs,
+ * or nearest package.json "type") or is an ambiguous .js file.
+ */
+export function detectJsModuleType(filePath: string): JsModuleType {
+  const ext = path.extname(filePath).toLowerCase();
+  if (ext === '.mjs') return 'module';
+  if (ext === '.cjs') return 'commonjs';
+  if (ext !== '.js') return 'ambiguous';
+
+  let curr = path.dirname(path.resolve(filePath));
+  for (let depth = 0; depth < 16; depth++) {
+    const pkgPath = path.join(curr, 'package.json');
+    if (fs.existsSync(pkgPath) && fs.statSync(pkgPath).isFile()) {
+      try {
+        const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf-8')) as { type?: unknown };
+        if (pkg.type === 'module') return 'module';
+        if (pkg.type === 'commonjs') return 'commonjs';
+      } catch {
+        // Malformed nearest package.json: treat module type as ambiguous
+      }
+      return 'ambiguous';
+    }
+    const parent = path.dirname(curr);
+    if (parent === curr) break;
+    curr = parent;
+  }
+
+  return 'ambiguous';
+}
+
+function rewriteStdinLocations(output: string, filePath: string): string {
+  if (!output) return output;
+  return output.replace(/\[stdin\](?=[:.\s\r\n]|$)/g, () => filePath);
+}
+
+function runStdinNodeSyntaxCheck(
+  filePath: string,
+  inputType: 'commonjs' | 'module',
+  source: string,
+  cwd: string,
+  timeoutMs: number
+): CommandExecutionResult {
+  const displayCommand = `"${process.execPath}" --check --input-type=${inputType} "${filePath}"`;
+  const res = executeLocalCommand(process.execPath, {
+    cwd,
+    timeoutMs,
+    args: ['--check', `--input-type=${inputType}`],
+    input: source,
+    displayCommand,
+  });
+
+  return {
+    ...res,
+    stdout: rewriteStdinLocations(res.stdout, filePath),
+    stderr: rewriteStdinLocations(res.stderr, filePath),
+  };
+}
+
+function runAmbiguousJsSyntaxCheck(
+  filePath: string,
+  cwd: string,
+  timeoutMs: number
+): CommandExecutionResult {
+  let source: string;
+  try {
+    source = fs.readFileSync(filePath, 'utf-8');
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return {
+      command: `"${process.execPath}" --check "${filePath}"`,
+      cwd,
+      passed: false,
+      exitCode: null,
+      signal: null,
+      timedOut: false,
+      durationMs: 0,
+      stdout: '',
+      stderr: '',
+      spawnError: msg,
+    };
+  }
+
+  const cjsResult = runStdinNodeSyntaxCheck(filePath, 'commonjs', source, cwd, timeoutMs);
+  if (cjsResult.passed || cjsResult.timedOut) {
+    return cjsResult;
+  }
+
+  const esmResult = runStdinNodeSyntaxCheck(filePath, 'module', source, cwd, timeoutMs);
+  if (esmResult.passed || esmResult.timedOut) {
+    return esmResult;
+  }
+
+  // Prefer the ESM parse failure when CommonJS rejected module-level export/import syntax,
+  // preserving the actual syntax error inside an ES module file.
+  return CJS_ESM_SYNTAX_MISMATCH.test(cjsResult.stderr) ? esmResult : cjsResult;
+}
+
+function runJsSyntaxCheckStep(
+  step: Extract<ValidationStep, { kind: 'js-syntax' }>,
+  cwd: string,
+  timeoutMs: number
+): CommandExecutionResult {
+  if (step.moduleType === 'ambiguous') {
+    return runAmbiguousJsSyntaxCheck(step.file, cwd, timeoutMs);
+  }
+
+  return executeLocalCommand(process.execPath, {
+    cwd,
+    timeoutMs,
+    args: ['--check', step.file],
+    displayCommand: step.command,
+  });
+}
+
 function assertNoAutoInstallCommand(command: string): void {
   if (DISALLOWED_INSTALL_COMMAND.test(command)) {
     throw new Error(
@@ -127,14 +256,11 @@ function collectLocalJsFiles(rootDir: string, limit: number = 25): string[] {
   return results;
 }
 
-/**
- * Deterministically resolve project-local validation commands without installing dependencies.
- */
-export function resolveValidationCommands(
+function resolveValidationSteps(
   resolvedTarget: string,
   projectConfig?: AntiSlopProjectConfig,
   explicitCommands?: readonly string[]
-): { cwd: string; commands: string[] } {
+): { cwd: string; steps: ValidationStep[] } {
   const isFileTarget =
     fs.existsSync(resolvedTarget) && fs.statSync(resolvedTarget).isFile();
   const baseDir = isFileTarget ? path.dirname(resolvedTarget) : resolvedTarget;
@@ -144,23 +270,30 @@ export function resolveValidationCommands(
     for (const cmd of cmds) {
       assertNoAutoInstallCommand(cmd);
     }
-    return { cwd: baseDir, commands: cmds };
+    return {
+      cwd: baseDir,
+      steps: cmds.map((command) => ({ kind: 'command', command })),
+    };
   }
 
   if (projectConfig?.verifyCommands && projectConfig.verifyCommands.length > 0) {
     for (const cmd of projectConfig.verifyCommands) {
       assertNoAutoInstallCommand(cmd);
     }
-    return { cwd: baseDir, commands: [...projectConfig.verifyCommands] };
+    return {
+      cwd: baseDir,
+      steps: projectConfig.verifyCommands.map((command) => ({ kind: 'command', command })),
+    };
   }
 
-  const commands: string[] = [];
+  const steps: ValidationStep[] = [];
   const tsconfigPath = findNearestTsConfig(baseDir);
   const localTsc = findLocalTscBinary(baseDir);
   if (tsconfigPath && localTsc) {
-    commands.push(
-      `"${process.execPath}" "${localTsc}" --noEmit --pretty false -p "${tsconfigPath}"`
-    );
+    steps.push({
+      kind: 'command',
+      command: `"${process.execPath}" "${localTsc}" --noEmit --pretty false -p "${tsconfigPath}"`,
+    });
   }
 
   const pkgJsonPath = path.join(baseDir, 'package.json');
@@ -173,17 +306,17 @@ export function resolveValidationCommands(
       if (scripts && typeof scripts === 'object') {
         const hasLocalTscCheck = Boolean(tsconfigPath && localTsc);
         if (typeof scripts.typecheck === 'string' && !hasLocalTscCheck) {
-          commands.push('npm run typecheck');
+          steps.push({ kind: 'command', command: 'npm run typecheck' });
         } else if (typeof scripts.check === 'string' && !hasLocalTscCheck) {
-          commands.push('npm run check');
-        } else if (typeof scripts.build === 'string' && commands.length === 0) {
-          commands.push('npm run build');
+          steps.push({ kind: 'command', command: 'npm run check' });
+        } else if (typeof scripts.build === 'string' && steps.length === 0) {
+          steps.push({ kind: 'command', command: 'npm run build' });
         }
         if (
           typeof scripts.test === 'string' &&
           !/no test specified/i.test(scripts.test)
         ) {
-          commands.push('npm test');
+          steps.push({ kind: 'command', command: 'npm test' });
         }
       }
     } catch {
@@ -191,18 +324,43 @@ export function resolveValidationCommands(
     }
   }
 
-  if (commands.length === 0) {
+  if (steps.length === 0) {
     const jsFiles = isFileTarget
       ? JS_SYNTAX_CHECK_EXTENSIONS.has(path.extname(resolvedTarget).toLowerCase())
         ? [resolvedTarget]
         : []
       : collectLocalJsFiles(baseDir);
     for (const file of jsFiles) {
-      commands.push(`"${process.execPath}" --check "${file}"`);
+      const moduleType = detectJsModuleType(file);
+      steps.push({
+        kind: 'js-syntax',
+        file,
+        moduleType,
+        command: `"${process.execPath}" --check "${file}"`,
+      });
     }
   }
 
-  return { cwd: baseDir, commands };
+  return { cwd: baseDir, steps };
+}
+
+/**
+ * Deterministically resolve project-local validation commands without installing dependencies.
+ */
+export function resolveValidationCommands(
+  resolvedTarget: string,
+  projectConfig?: AntiSlopProjectConfig,
+  explicitCommands?: readonly string[]
+): { cwd: string; commands: string[] } {
+  const { cwd, steps } = resolveValidationSteps(
+    resolvedTarget,
+    projectConfig,
+    explicitCommands
+  );
+  return {
+    cwd,
+    commands: steps.map((step) => step.command),
+  };
 }
 
 /**
@@ -219,7 +377,7 @@ export function runCodeValidation(
   }
 
   const resolvedTarget = path.resolve(process.cwd(), options.targetPath || '.');
-  const { cwd, commands } = resolveValidationCommands(
+  const { cwd, steps } = resolveValidationSteps(
     resolvedTarget,
     options.projectConfig,
     options.commands
@@ -233,12 +391,15 @@ export function runCodeValidation(
   let failedCommands = 0;
   let timedOutCommands = 0;
 
-  for (const cmd of commands) {
-    assertNoAutoInstallCommand(cmd);
-    const execRes: CommandExecutionResult = executeLocalCommand(cmd, {
-      cwd,
-      timeoutMs,
-    });
+  for (const step of steps) {
+    assertNoAutoInstallCommand(step.command);
+    const execRes: CommandExecutionResult =
+      step.kind === 'js-syntax'
+        ? runJsSyntaxCheckStep(step, cwd, timeoutMs)
+        : executeLocalCommand(step.command, {
+            cwd,
+            timeoutMs,
+          });
     const diagnostics = translateCommandOutput(execRes);
 
     if (execRes.passed) {
@@ -263,7 +424,7 @@ export function runCodeValidation(
   return {
     authorized: true,
     passed: failedCommands === 0,
-    totalCommands: commands.length,
+    totalCommands: steps.length,
     passedCommands,
     failedCommands,
     timedOutCommands,

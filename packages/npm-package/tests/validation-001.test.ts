@@ -10,6 +10,7 @@ import { runScanPipeline } from '../src/orchestrator';
 import { generateJsonReport } from '../src/reporter/json';
 import { renderValidationTerminalReport } from '../src/reporter/terminal';
 import {
+  detectJsModuleType,
   executeLocalCommand,
   resolveValidationCommands,
   runCodeValidation,
@@ -228,6 +229,106 @@ describe('VALIDATION-001: opt-in code validation and plain-English reporting', (
 
     // Offline slop scan still analyzed sloppy.js
     expect(result.issues.some((i) => i.ruleId === 'LOGIC-001')).toBe(true);
+  }, 15000);
+
+  it('respects explicit CommonJS and ES module types, handles ambiguous .js files via stdin, and never executes code', () => {
+    const root = createTempDir('antislop-val-jsmodules-');
+    const sentinel = path.join(root, 'should-never-exist.txt');
+    const sideEffectStmt = `require('node:fs').writeFileSync(${JSON.stringify(sentinel)}, 'executed');`;
+
+    // 1. Ambiguous directory (no package.json): valid CJS (with CJS-only top-level return),
+    // valid ESM, and invalid ESM in nested subdir without executing top-level side effects.
+    const ambigDir = path.join(root, 'ambig');
+    fs.mkdirSync(path.join(ambigDir, 'sub'), { recursive: true });
+    const ambigCjs = path.join(ambigDir, 'valid-cjs.js');
+    const ambigEsm = path.join(ambigDir, 'valid-esm.js');
+    const ambigBadSub = path.join(ambigDir, 'sub', 'broken-esm.js');
+    fs.writeFileSync(ambigCjs, `${sideEffectStmt}\nreturn 0;\n`, 'utf-8');
+    fs.writeFileSync(ambigEsm, 'export const answer = 42;\nexport default answer;\n', 'utf-8');
+    fs.writeFileSync(
+      ambigBadSub,
+      `// line 1 comment\nexport function broken( { return 1; }\n`,
+      'utf-8'
+    );
+
+    expect(detectJsModuleType(ambigCjs)).toBe('ambiguous');
+    expect(detectJsModuleType(ambigEsm)).toBe('ambiguous');
+    expect(detectJsModuleType(ambigBadSub)).toBe('ambiguous');
+
+    const ambigOk = runCodeValidation({
+      targetPath: ambigCjs,
+      authorized: true,
+    });
+    expect(ambigOk.passed).toBe(true);
+    expect(ambigOk.results[0].command).toContain('--input-type=commonjs');
+
+    const ambigEsmOk = runCodeValidation({
+      targetPath: ambigEsm,
+      authorized: true,
+    });
+    expect(ambigEsmOk.passed).toBe(true);
+    expect(ambigEsmOk.results[0].command).toContain('--input-type=module');
+
+    const ambigFail = runCodeValidation({
+      targetPath: ambigDir,
+      authorized: true,
+    });
+    expect(ambigFail.passed).toBe(false);
+    expect(ambigFail.diagnostics).toHaveLength(1);
+    expect(ambigFail.diagnostics[0]).toMatchObject({
+      code: 'SyntaxError',
+      category: 'javascript',
+      file: 'sub/broken-esm.js',
+      line: 2,
+    });
+    expect(ambigFail.diagnostics[0].file).not.toContain('[stdin]');
+    expect(fs.existsSync(sentinel)).toBe(false);
+
+    // 2. Explicit "type": "commonjs" in package.json must reject ESM syntax and accept CJS
+    const cjsPkgDir = path.join(root, 'explicit-cjs');
+    fs.mkdirSync(cjsPkgDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(cjsPkgDir, 'package.json'),
+      JSON.stringify({ name: 'explicit-cjs', type: 'commonjs' }),
+      'utf-8'
+    );
+    const cjsValid = path.join(cjsPkgDir, 'ok.js');
+    const cjsWithExport = path.join(cjsPkgDir, 'esm-in-cjs.js');
+    fs.writeFileSync(cjsValid, `${sideEffectStmt}\nmodule.exports = 1;\n`, 'utf-8');
+    fs.writeFileSync(cjsWithExport, 'export const bad = 1;\n', 'utf-8');
+
+    expect(detectJsModuleType(cjsValid)).toBe('commonjs');
+    expect(runCodeValidation({ targetPath: cjsValid, authorized: true }).passed).toBe(true);
+    const cjsFail = runCodeValidation({ targetPath: cjsWithExport, authorized: true });
+    expect(cjsFail.passed).toBe(false);
+    expect(cjsFail.diagnostics[0]).toMatchObject({
+      code: 'SyntaxError',
+      file: 'esm-in-cjs.js',
+      line: 1,
+    });
+
+    // 3. Explicit "type": "module" in package.json + .mjs / .cjs extensions
+    const esmPkgDir = path.join(root, 'explicit-esm');
+    fs.mkdirSync(esmPkgDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(esmPkgDir, 'package.json'),
+      JSON.stringify({ name: 'explicit-esm', type: 'module' }),
+      'utf-8'
+    );
+    const esmValid = path.join(esmPkgDir, 'ok.js');
+    const cjsExt = path.join(esmPkgDir, 'forced.cjs');
+    const mjsExt = path.join(esmPkgDir, 'forced.mjs');
+    fs.writeFileSync(esmValid, 'export const v = await Promise.resolve(1);\n', 'utf-8');
+    fs.writeFileSync(cjsExt, 'export const invalidInCjs = 1;\n', 'utf-8');
+    fs.writeFileSync(mjsExt, 'export function ok() { return 1; }\n', 'utf-8');
+
+    expect(detectJsModuleType(esmValid)).toBe('module');
+    expect(detectJsModuleType(cjsExt)).toBe('commonjs');
+    expect(detectJsModuleType(mjsExt)).toBe('module');
+    expect(runCodeValidation({ targetPath: esmValid, authorized: true }).passed).toBe(true);
+    expect(runCodeValidation({ targetPath: mjsExt, authorized: true }).passed).toBe(true);
+    expect(runCodeValidation({ targetPath: cjsExt, authorized: true }).passed).toBe(false);
+    expect(fs.existsSync(sentinel)).toBe(false);
   }, 15000);
 
   it('deterministically translates common TypeScript and JavaScript errors with preserved originals and suggestions', () => {

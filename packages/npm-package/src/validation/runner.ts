@@ -8,6 +8,9 @@ export interface CommandExecutionOptions {
   readonly cwd: string;
   readonly timeoutMs?: number;
   readonly maxBufferBytes?: number;
+  readonly args?: readonly string[];
+  readonly input?: string;
+  readonly displayCommand?: string;
 }
 
 export interface CommandExecutionResult {
@@ -41,15 +44,25 @@ export function executeLocalCommand(
       : DEFAULT_MAX_OUTPUT_BYTES;
 
   const start = performance.now();
-  const res = spawnSync(command, {
+  const baseSpawnOptions = {
     cwd: options.cwd,
-    shell: true,
-    encoding: 'utf-8',
+    encoding: 'utf-8' as const,
     timeout: timeoutMs,
     maxBuffer,
     windowsHide: true,
     env: process.env,
-  });
+    ...(options.input !== undefined ? { input: options.input } : {}),
+  };
+  const res =
+    options.args !== undefined
+      ? spawnSync(command, [...options.args], {
+          ...baseSpawnOptions,
+          shell: false,
+        })
+      : spawnSync(command, {
+          ...baseSpawnOptions,
+          shell: true,
+        });
   const durationMs = Math.round(performance.now() - start);
 
   const errCode = (res.error as NodeJS.ErrnoException | undefined)?.code;
@@ -63,7 +76,7 @@ export function executeLocalCommand(
   const passed = exitCode === 0 && !timedOut && !res.error;
 
   return {
-    command,
+    command: options.displayCommand ?? command,
     cwd: options.cwd,
     passed,
     exitCode,

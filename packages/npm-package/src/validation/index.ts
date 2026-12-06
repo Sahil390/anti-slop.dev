@@ -13,9 +13,11 @@ export {
   type ValidationDiagnosticCategory,
 } from './translator';
 export {
+  detectJsModuleType,
   resolveValidationCommands,
   runCodeValidation,
   type CodeValidationCommandResult,
   type CodeValidationReport,
+  type JsModuleType,
   type RunCodeValidationOptions,
 } from './validator';
