@@ -8,6 +8,7 @@ import type {
   SlopIssue,
   SlopScoreBreakdown,
 } from '@anti-slop/shared';
+import type { AiScanReport } from '../ai';
 import type { CodeValidationReport } from '../validation';
 import type {
   ShadowDiagnostic,
@@ -39,6 +40,7 @@ export interface JsonScanReport {
   diagnostics?: ShadowDiagnostic[];
   validation?: CodeValidationReport;
   shadow?: ShadowScanReport;
+  ai?: AiScanReport;
 }
 
 export function generateJsonReport(
@@ -56,6 +58,7 @@ export function generateJsonReport(
     productionAnalysis?: ShadowScanReport;
     validation?: CodeValidationReport;
     shadow?: ShadowScanReport;
+    ai?: AiScanReport;
   }
 ): string {
   const hasIncompleteProduction = Boolean(
@@ -91,6 +94,7 @@ export function generateJsonReport(
       : {}),
     ...(extras?.validation ? { validation: extras.validation } : {}),
     ...(extras?.shadow ? { shadow: extras.shadow } : {}),
+    ...(extras?.ai ? { ai: extras.ai } : {}),
   };
 
   return JSON.stringify(payload, null, 2);

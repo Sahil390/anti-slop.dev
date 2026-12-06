@@ -4,6 +4,7 @@ import { Command } from 'commander';
 import type { OutputFormat, QualityGateConfig } from '@anti-slop/shared';
 import { runScanPipeline, type PipelineResult } from './orchestrator.js';
 import {
+  renderAiTerminalReport,
   renderShadowTerminalReport,
   renderTerminalReport,
   renderValidationTerminalReport,
@@ -155,7 +156,7 @@ async function handlePipelineOutputs(
     }
   }
 
-  if (result.discovery.totalCount > 0 || result.shadow || result.validation) {
+  if (result.discovery.totalCount > 0 || result.shadow || result.validation || result.ai) {
     const jsonString = generateJsonReport(
       result.issues,
       result.totalProcessedFiles,
@@ -171,6 +172,7 @@ async function handlePipelineOutputs(
         ...(result.productionAnalysis ? { productionAnalysis: result.productionAnalysis } : {}),
         ...(result.validation ? { validation: result.validation } : {}),
         ...(result.shadow ? { shadow: result.shadow } : {}),
+        ...(result.ai ? { ai: result.ai } : {}),
       }
     );
 
@@ -236,6 +238,10 @@ async function handlePipelineOutputs(
 
       if (result.shadow) {
         renderShadowTerminalReport(result.shadow);
+      }
+
+      if (result.ai) {
+        renderAiTerminalReport(result.ai);
       }
 
       if (format === 'markdown' || opts.output) {
@@ -312,6 +318,12 @@ program
   .option('--authorize-validation', 'Explicitly authorize execution of project-local validation commands', false)
   .option('--validate-cmd <cmds...>', 'Explicit project-local validation command(s) to execute')
   .option('--validate-timeout <ms>', 'Validation command timeout in milliseconds (default: 30000)', (val) => parseInt(val, 10))
+  .option('--ai', 'Run opt-in Gemini AI hotspot audit using extension skills (requires --ai-consent; offline default)', false)
+  .option('--ai-consent', 'Explicitly consent to sending hotspot source code to Google Gemini', false)
+  .option('--ai-skills <skills...>', 'Extension AI skills to run ("unified", "all", or skill names)')
+  .option('--ai-category <category>', 'Run extension AI skills matching a category (e.g. Security, ChatGPT, UI)')
+  .option('--ai-model <model>', 'Gemini model ID resolved via extension model matrix (default: gemini-3.8-flash)')
+  .option('--ai-max-files <count>', 'Maximum local hotspot files sent to Gemini (default: 5)', (val) => parseInt(val, 10))
   .option('--shadow', 'Run experimental declarative rules in isolated shadow mode', false)
   .option('--shadow-pack <file>', 'Path to custom declarative shadow rule pack JSON')
   .option('--dry-run', 'Run Stage 1 discovery without full analysis', false)
@@ -341,6 +353,12 @@ program
         authorizeCommands: Boolean(options.authorizeValidation),
         validateCommands: options.validateCmd,
         validateTimeoutMs: options.validateTimeout,
+        ai: Boolean(options.ai),
+        aiConsent: Boolean(options.aiConsent),
+        aiSkills: options.aiSkills,
+        aiCategory: options.aiCategory,
+        aiModel: options.aiModel,
+        aiMaxFiles: options.aiMaxFiles,
         shadow: Boolean(options.shadow),
         shadowPackPath: options.shadowPack,
         dryRun: options.dryRun,

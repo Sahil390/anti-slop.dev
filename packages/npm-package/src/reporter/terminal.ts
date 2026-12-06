@@ -6,6 +6,7 @@ import type {
   SlopSeverity,
   SlopScoreBreakdown,
 } from '@anti-slop/shared';
+import type { AiScanReport } from '../ai';
 import type { CodeValidationReport } from '../validation';
 import type { ShadowScanReport } from '../workers/shadow-contracts';
 
@@ -220,4 +221,71 @@ export function renderValidationTerminalReport(validation: CodeValidationReport)
     }
   }
   console.log('');
+}
+
+/**
+ * Render optional AI hotspot audit results in a separate terminal section, preserving
+ * deterministic offline scoring and gate separation.
+ */
+export function renderAiTerminalReport(ai: AiScanReport): void {
+  console.log(pc.dim('────────────────────────────────────────────────────'));
+  console.log(
+    pc.cyan(
+      pc.bold(
+        `AI Slop Audit (${ai.model} · ${ai.mode} · excluded from deterministic score)`
+      )
+    )
+  );
+  console.log(
+    pc.dim(
+      `  Hotspots selected: ${ai.hotspotFiles.length} · Analyzed: ${ai.analyzedFiles.length} · Findings: ${ai.findings.length} · Skills: ${ai.selectedSkills.join(', ')} · ${ai.durationMs}ms`
+    )
+  );
+  console.log('');
+
+  if (ai.hotspotFiles.length === 0) {
+    console.log(pc.dim('  No AST hotspots exceeded the threshold — 0 Gemini calls made.'));
+    console.log('');
+    return;
+  }
+
+  for (const err of ai.errors) {
+    console.log(pc.yellow(`  ⚠ ${err.file}: ${err.error}`));
+  }
+  if (ai.errors.length > 0) {
+    console.log('');
+  }
+
+  if (ai.findings.length === 0) {
+    console.log(pc.dim('  No AI slop findings reported across inspected hotspots.'));
+    console.log('');
+    return;
+  }
+
+  for (const finding of ai.findings) {
+    const loc = finding.lineRange
+      ? `${finding.file}:${finding.lineRange.start}${
+          finding.lineRange.end && finding.lineRange.end !== finding.lineRange.start
+            ? `-${finding.lineRange.end}`
+            : ''
+        }`
+      : finding.file;
+    const sevColor =
+      finding.severity === 'critical' || finding.severity === 'high'
+        ? pc.red
+        : finding.severity === 'medium'
+          ? pc.yellow
+          : pc.cyan;
+    console.log(
+      `  ${sevColor(`[${finding.severity.toUpperCase()}]`)} ${pc.bold(finding.pattern)} ${pc.dim(`(${finding.skillName})`)}`
+    );
+    console.log(`    ${pc.cyan(loc)}`);
+    if (finding.description) {
+      console.log(`    ${finding.description}`);
+    }
+    if (finding.suggestion) {
+      console.log(`    ${pc.dim(pc.italic(`→ ${finding.suggestion}`))}`);
+    }
+    console.log('');
+  }
 }

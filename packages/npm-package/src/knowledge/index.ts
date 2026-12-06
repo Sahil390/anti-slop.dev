@@ -78,6 +78,8 @@ export {
 
 export { createDiagnostic, attachPackPath, formatUntrustedValue } from './diagnostics';
 export {
+  loadBundledDefaultKnowledgeRulePack,
+  loadBundledDefaultShadowRulePack,
   loadRulePack,
   parseRulePackJson,
   resolveDefaultKnowledgeRulePackPath,
@@ -87,6 +89,7 @@ export {
 export { validateRulePack, type ValidateRulePackOptions } from './validator';
 export {
   DEFAULT_CLI_EXCLUDED_LEGACY_RULE_IDS,
+  DEFAULT_LIBRARY_REPLACED_LEGACY_RULE_IDS,
   DEFAULT_PRODUCTION_DECLARATIVE_RULE_IDS,
   hasAnyEligibleRule,
   isDeclarationFile,

@@ -1,5 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import {
+  getBundledContextualRulePackData,
+  getBundledStructuralRulePackData,
+} from './bundled-assets';
 import { createDiagnostic } from './diagnostics';
 import { resolveValidationLimits } from './limits';
 import type {
@@ -842,4 +846,39 @@ export function resolveDefaultKnowledgeRulePackPath(): string {
     }
   }
   return candidates[0];
+}
+
+function loadBundledPack(
+  resolvedPath: string,
+  getBundledData: () => unknown | null
+): ValidationResult {
+  if (fs.existsSync(resolvedPath)) {
+    return loadRulePack(resolvedPath);
+  }
+  const bundled = getBundledData();
+  if (bundled !== null) {
+    return validateRulePack(bundled, { packPath: resolvedPath });
+  }
+  return loadRulePack(resolvedPath);
+}
+
+/**
+ * Load and validate the bundled production contextual kb004 rule pack from disk
+ * when available, or from bundler-inlined JSON assets in bundled environments.
+ */
+export function loadBundledDefaultKnowledgeRulePack(): ValidationResult {
+  return loadBundledPack(
+    resolveDefaultKnowledgeRulePackPath(),
+    getBundledContextualRulePackData
+  );
+}
+
+/**
+ * Load and validate the bundled structural v0.2 rule pack from disk or inlined bundle assets.
+ */
+export function loadBundledDefaultShadowRulePack(): ValidationResult {
+  return loadBundledPack(
+    resolveDefaultShadowRulePackPath(),
+    getBundledStructuralRulePackData
+  );
 }

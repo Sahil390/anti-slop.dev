@@ -12,12 +12,13 @@
     "dist"
   ],
   "scripts": {
-    "build": "tsc && node -e \"const fs=require('node:fs');fs.mkdirSync('dist/rules',{recursive:true});fs.copyFileSync('rules/structural-v0.2.json','dist/rules/structural-v0.2.json');fs.copyFileSync('rules/contextual-kb004.json','dist/rules/contextual-kb004.json');\"",
+    "build": "tsc && node scripts/build-extension-ai.cjs && node -e \"const fs=require('node:fs');fs.mkdirSync('dist/rules',{recursive:true});fs.copyFileSync('rules/structural-v0.2.json','dist/rules/structural-v0.2.json');fs.copyFileSync('rules/contextual-kb004.json','dist/rules/contextual-kb004.json');\"",
     "dev": "tsc --watch",
     "test": "vitest run --dir tests"
   },
   "dependencies": {
     "@anti-slop/shared": "*",
+    "@google/genai": "^2.27.0",
     "@swc/core": "^1.16.2",
     "commander": "^12.1.0",
     "fast-glob": "^3.3.2",

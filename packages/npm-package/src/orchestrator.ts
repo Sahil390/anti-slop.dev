@@ -24,6 +24,7 @@ import type {
 import {
   DEFAULT_CLI_EXCLUDED_LEGACY_RULE_IDS,
   DEFAULT_PRODUCTION_DECLARATIVE_RULE_IDS,
+  loadBundledDefaultKnowledgeRulePack,
   loadRulePack,
   resolveDefaultKnowledgeRulePackPath,
   selectRulePackRules,
@@ -48,8 +49,20 @@ import {
   type CodeValidationReport,
   type TranslatedValidationDiagnostic,
 } from './validation';
+import {
+  requireAiConsent,
+  runAiHotspotAnalysis,
+  type AiHotspotFileReport,
+  type AiScanError,
+  type AiScanReport,
+  type AiSkillFinding,
+} from './ai';
 
 export type {
+  AiHotspotFileReport,
+  AiScanError,
+  AiScanReport,
+  AiSkillFinding,
   CodeValidationCommandResult,
   CodeValidationReport,
   ShadowDiagnostic,
@@ -75,6 +88,20 @@ export interface ShadowScanOptions extends ScanOptions {
   validateCommands?: readonly string[];
   /** Optional validation command timeout in milliseconds (default: 30000). */
   validateTimeoutMs?: number;
+  /** Opt-in Gemini AI hotspot audit reusing extension skills/models/retry (offline default: false). */
+  ai?: boolean;
+  /** Explicit consent required before sending source code to Google Gemini. */
+  aiConsent?: boolean;
+  /** Optional extension skill names ('unified', 'all', or specific skill names). */
+  aiSkills?: readonly string[];
+  /** Optional extension skill category filter. */
+  aiCategory?: string;
+  /** Optional Gemini model override resolved through extension models.ts. */
+  aiModel?: string;
+  /** Optional Gemini API key override (defaults to GEMINI_API_KEY / GOOGLE_API_KEY). */
+  aiApiKey?: string;
+  /** Maximum number of hotspot files sent to Gemini (default: 5). */
+  aiMaxFiles?: number;
 }
 
 export interface PipelineResult {
@@ -94,6 +121,7 @@ export interface PipelineResult {
   productionAnalysis?: ShadowScanReport;
   shadow?: ShadowScanReport;
   validation?: CodeValidationReport;
+  ai?: AiScanReport;
 }
 
 function compareSlopIssues(a: SlopIssue, b: SlopIssue): number {
@@ -163,7 +191,16 @@ function loadDefaultKbSetup(): LoadedRuleSetup {
     };
     return setup;
   } catch {
-    return loadValidatedPackFromPath(kbPath, 'production knowledge');
+    const loaded = loadBundledDefaultKnowledgeRulePack();
+    if (!loaded.ok || !loaded.pack) {
+      const details = loaded.diagnostics
+        .map((d) => `${d.code}${d.path ? ` (${d.path})` : ''}: ${d.message}`)
+        .join('; ');
+      throw new Error(
+        `Invalid production knowledge rule pack at ${kbPath}: ${details || 'Validation failed.'}`
+      );
+    }
+    return { pack: loaded.pack, packPath: kbPath, diagnostics: [] };
   }
 }
 
@@ -324,6 +361,9 @@ export function buildShadowScanReport(
  */
 export async function runScanPipeline(options: ShadowScanOptions): Promise<PipelineResult> {
   const pipelineStart = performance.now();
+  if (options.ai && !options.dryRun) {
+    requireAiConsent(options.aiConsent);
+  }
   const concurrency = options.concurrency ?? getDefaultConcurrency();
   const resolvedTarget = path.resolve(process.cwd(), options.targetPath || '.');
   const { config: projectConfig } = loadProjectConfig(resolvedTarget, options.configPath);
@@ -575,6 +615,23 @@ export async function runScanPipeline(options: ShadowScanOptions): Promise<Pipel
     diffScoped
   );
 
+  // 7. Optional consent-gated AI hotspot audit using extension SkillManager & GeminiService
+  const ai =
+    options.ai && !options.dryRun
+      ? await runAiHotspotAnalysis({
+          consent: options.aiConsent,
+          discoveredFiles: discovery.files,
+          localIssues: finalIssues,
+          localScore: score,
+          skills: options.aiSkills,
+          category: options.aiCategory,
+          model: options.aiModel,
+          apiKey: options.aiApiKey,
+          maxFiles: options.aiMaxFiles,
+          logger: options.verbose ? (msg) => logger.warn(msg) : undefined,
+        })
+      : undefined;
+
   const totalDurationMs = Math.round(performance.now() - pipelineStart);
 
   if (options.verbose) {
@@ -600,5 +657,6 @@ export async function runScanPipeline(options: ShadowScanOptions): Promise<Pipel
     productionAnalysis,
     ...(shadow ? { shadow } : {}),
     ...(validation ? { validation } : {}),
+    ...(ai ? { ai } : {}),
   };
 }

@@ -24,6 +24,16 @@ export const DEFAULT_PRODUCTION_DECLARATIVE_RULE_IDS: ReadonlySet<string> = new 
 ]);
 
 /**
+ * Legacy rules replaced by their declarative equivalents in `contextual-kb004.json`.
+ * Excluded from legacy `executeRules()` inside `analyzeSource()` to prevent duplicate
+ * findings while retaining legacy `REACT-001` for library backward compatibility.
+ */
+export const DEFAULT_LIBRARY_REPLACED_LEGACY_RULE_IDS: ReadonlySet<string> = new Set([
+  'LOGIC-001',
+  'LOGIC-002',
+]);
+
+/**
  * Legacy rules excluded during normal CLI scans because they are replaced
  * by declarative equivalents (LOGIC-001, LOGIC-002) or excluded as noisy (REACT-001).
  */
