@@ -147,34 +147,52 @@ function main() {
   if (!geminiClientJs.includes(cancellationAnchor)) {
     throw new Error('Unable to add Gemini cancellation support: retry implementation changed.');
   }
-  geminiClientJs = geminiClientJs.replace(
+  function replaceRequiredOnce(source, before, after, label) {
+    const first = source.indexOf(before);
+    if (first < 0) {
+      throw new Error(`Unable to inject Gemini cancellation: missing ${label} anchor.`);
+    }
+    if (source.indexOf(before, first + before.length) >= 0) {
+      throw new Error(`Unable to inject Gemini cancellation: ambiguous ${label} anchor.`);
+    }
+    return source.slice(0, first) + after + source.slice(first + before.length);
+  }
+
+  geminiClientJs = replaceRequiredOnce(
+    geminiClientJs,
     cancellationAnchor,
-    `${cancellationAnchor}\n        const requestAbortSignal = opts.abortSignal;\n        const requestTimeoutMs = typeof opts.requestTimeoutMs === 'number' && opts.requestTimeoutMs > 0 ? opts.requestTimeoutMs : 60000;\n        const waitForRetry = (ms) => new Promise((resolve, reject) => {\n            const timer = setTimeout(() => {\n                requestAbortSignal?.removeEventListener('abort', onAbort);\n                resolve();\n            }, ms);\n            const onAbort = () => {\n                clearTimeout(timer);\n                requestAbortSignal?.removeEventListener('abort', onAbort);\n                reject(new Error('AI file request exceeded the 90 second deadline.'));\n            };\n            if (requestAbortSignal?.aborted) {\n                onAbort();\n            } else {\n                requestAbortSignal?.addEventListener('abort', onAbort, { once: true });\n            }\n        });`
+    `${cancellationAnchor}\n        const requestAbortSignal = opts.abortSignal;\n        const requestTimeoutMs = typeof opts.requestTimeoutMs === 'number' && opts.requestTimeoutMs > 0 ? opts.requestTimeoutMs : 60000;\n        const waitForRetry = (ms) => new Promise((resolve, reject) => {\n            const timer = setTimeout(() => {\n                requestAbortSignal?.removeEventListener('abort', onAbort);\n                resolve();\n            }, ms);\n            const onAbort = () => {\n                clearTimeout(timer);\n                requestAbortSignal?.removeEventListener('abort', onAbort);\n                reject(new Error('AI file request exceeded the 90 second deadline.'));\n            };\n            if (requestAbortSignal?.aborted) {\n                onAbort();\n            } else {\n                requestAbortSignal?.addEventListener('abort', onAbort, { once: true });\n            }\n        });`,
+    'retry options'
   );
-  geminiClientJs = geminiClientJs.replace(
+  geminiClientJs = replaceRequiredOnce(geminiClientJs,
     '            await new Promise((resolve) => setTimeout(resolve, minSpacingMs - timeSinceLast));',
-    '            await waitForRetry(minSpacingMs - timeSinceLast);'
+    '            await waitForRetry(minSpacingMs - timeSinceLast);',
+    'request spacing'
   );
-  geminiClientJs = geminiClientJs.replace(
+  geminiClientJs = replaceRequiredOnce(geminiClientJs,
     '            await new Promise((resolve) => setTimeout(resolve, 1200));',
-    '            await waitForRetry(1200);'
+    '            await waitForRetry(1200);',
+    'fallback delay'
   );
-  geminiClientJs = geminiClientJs.replace(
+  geminiClientJs = replaceRequiredOnce(geminiClientJs,
     '            await new Promise((resolve) => setTimeout(resolve, delayMs));',
-    '            await waitForRetry(delayMs);'
+    '            await waitForRetry(delayMs);',
+    'backoff delay'
   );
-  geminiClientJs = geminiClientJs.replace(
+  geminiClientJs = replaceRequiredOnce(geminiClientJs,
     "                    ...(useJson\n                        ? { config: { responseMimeType: 'application/json' } }\n                        : {}),",
-    "                    ...(useJson || requestAbortSignal || requestTimeoutMs\n                        ? { config: {\n                            ...(useJson ? { responseMimeType: 'application/json' } : {}),\n                            ...(requestAbortSignal ? { abortSignal: requestAbortSignal } : {}),\n                            ...(requestTimeoutMs ? { httpOptions: { timeout: requestTimeoutMs } } : {}),\n                        } }\n                        : {}),"
+    "                    ...(useJson || requestAbortSignal || requestTimeoutMs\n                        ? { config: {\n                            ...(useJson ? { responseMimeType: 'application/json' } : {}),\n                            ...(requestAbortSignal ? { abortSignal: requestAbortSignal } : {}),\n                            ...(requestTimeoutMs ? { httpOptions: { timeout: requestTimeoutMs } } : {}),\n                        } }\n                        : {}),",
+    'generate config'
   );
-  geminiClientJs = geminiClientJs.replace(
+  geminiClientJs = replaceRequiredOnce(geminiClientJs,
     '                return (response.text ||',
-    '                this.activeModelName = currentModel;\n                return (response.text ||'
+    '                this.activeModelName = currentModel;\n                return (response.text ||',
+    'successful response'
   );
-  geminiClientJs = geminiClientJs.replace(
+  geminiClientJs = replaceRequiredOnce(geminiClientJs,
     '                const message = err?.message || String(err);',
     "                const message = err?.message || String(err);\n                if (requestAbortSignal?.aborted) {\n                    throw new Error('AI file request exceeded the 90 second deadline.');\n                }",
-    1
+    'retry error'
   );
   fs.writeFileSync(geminiClientJsPath, geminiClientJs, 'utf-8');
 

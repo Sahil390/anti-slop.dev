@@ -112,6 +112,18 @@ afterEach(() => {
 });
 
 describe('INTEGRATION-004C: final CLI integration hardening', () => {
+  it('bundles SDK cancellation fields and active-model tracking without missing build anchors', () => {
+    const bundled = fs.readFileSync(
+      path.join(PACKAGE_ROOT, 'dist', 'extension-ai', 'gemini-client.js'),
+      'utf-8'
+    );
+    expect(bundled).toContain('const requestAbortSignal = opts.abortSignal');
+    expect(bundled).toContain('const requestTimeoutMs');
+    expect(bundled).toContain('abortSignal: requestAbortSignal');
+    expect(bundled).toContain('httpOptions: { timeout: requestTimeoutMs }');
+    expect(bundled).toContain('waitForRetry');
+  });
+
   it('parses --skip stages and combinations, rejecting invalid stages or skipping all three', () => {
     expect(Array.from(parseSkipStages(undefined))).toEqual([]);
     expect(Array.from(parseSkipStages('compile'))).toEqual(['compile']);
@@ -467,12 +479,14 @@ describe('INTEGRATION-004C: final CLI integration hardening', () => {
     process.env.GEMINI_API_KEY = 'AIzaTimeoutTest';
 
     let sawAbortSignal = false;
+    let observedCancellation = false;
     globalThis.fetch = (async (_url: RequestInfo | URL, init?: RequestInit) => {
       return await new Promise<Response>((_resolve, reject) => {
         const signal = init?.signal;
         if (signal) {
           sawAbortSignal = true;
           signal.addEventListener('abort', () => {
+            observedCancellation = true;
             reject(new DOMException('The operation was aborted.', 'AbortError'));
           }, { once: true });
         }
@@ -505,12 +519,13 @@ describe('INTEGRATION-004C: final CLI integration hardening', () => {
       },
       localSkipped: true,
       deep: true,
-      requestTimeoutMs: 20,
-      fileTimeoutMs: 35,
+      requestTimeoutMs: 3000,
+      fileTimeoutMs: 5000,
       maxFiles: 1,
     });
 
     expect(sawAbortSignal).toBe(true);
+    expect(observedCancellation).toBe(true);
     expect(report.errors).toHaveLength(1);
     expect(report.errors[0].error).toMatch(/90 second|timed|abort/i);
     expect(report.coverage?.unexpectedPartial).toBe(true);
