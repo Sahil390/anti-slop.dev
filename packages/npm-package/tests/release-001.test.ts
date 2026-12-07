@@ -1,4 +1,6 @@
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { renderTerminalReport } from '../src/reporter/terminal';
@@ -14,7 +16,7 @@ describe('RELEASE-001: standalone npm package preparation', () => {
     const cliSource = fs.readFileSync(path.join(PACKAGE_ROOT, 'src', 'cli.ts'), 'utf-8');
     expect(cliSource).toContain(`.version('${pkg.version}')`);
     const readme = fs.readFileSync(path.join(PACKAGE_ROOT, 'README.md'), 'utf-8');
-    expect(readme).toContain('npm install -g antislop-dev');
+    expect(readme).toContain('npm install -g @sahil390/antislop-dev');
     expect(readme).toContain('| JavaScript / TypeScript');
     expect(pkg.bin).toEqual({
       'anti-slop': './dist/cli.js',
@@ -22,6 +24,31 @@ describe('RELEASE-001: standalone npm package preparation', () => {
     });
     expect(pkg.dependencies['@anti-slop/shared']).toBeUndefined();
     expect(pkg.engines.node).toBe('>=20');
+  });
+
+  it('stages the scoped public name while preserving version and executable aliases', () => {
+    const stagingDir = fs.mkdtempSync(path.join(os.tmpdir(), 'antislop-release-stage-'));
+    try {
+      execFileSync(
+        process.execPath,
+        [path.join(PACKAGE_ROOT, 'scripts', 'stage-release.cjs'), stagingDir],
+        { cwd: PACKAGE_ROOT, encoding: 'utf-8' }
+      );
+      const stagedPackage = JSON.parse(
+        fs.readFileSync(path.join(stagingDir, 'package.json'), 'utf-8')
+      );
+      expect(stagedPackage.name).toBe('@sahil390/antislop-dev');
+      expect(stagedPackage.version).toBe('0.3.1');
+      expect(stagedPackage.bin).toEqual({
+        'anti-slop': './dist/cli.js',
+        antislop: './dist/cli.js',
+      });
+      expect(fs.readFileSync(path.join(stagingDir, 'README.md'), 'utf-8')).toContain(
+        'npm install -g @sahil390/antislop-dev'
+      );
+    } finally {
+      fs.rmSync(stagingDir, { recursive: true, force: true });
+    }
   });
 
   it('contains required standalone CLI, AI, rule and validation assets', () => {

@@ -5,7 +5,7 @@ AntiSlop is a deterministic static-analysis CLI and JavaScript/TypeScript librar
 ## Installation
 
 ```powershell
-npm install -g antislop-dev
+npm install -g @sahil390/antislop-dev
 ```
 
 The package includes both executable names:

@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const packageRoot = path.resolve(__dirname, '..');
+const publicPackageName = '@sahil390/antislop-dev';
 const stagingPath = process.argv[2];
 if (!stagingPath) {
   throw new Error('Usage: node scripts/stage-release.cjs <empty-staging-directory>');
@@ -48,7 +49,7 @@ for (const relativePath of requiredFiles) {
   }
 }
 const readme = fs.readFileSync(path.join(packageRoot, 'README.md'), 'utf-8');
-if (!readme.includes('npm install -g antislop-dev')) {
+if (!readme.includes(`npm install -g ${publicPackageName}`)) {
   throw new Error('README installation command does not match the public package name.');
 }
 
@@ -63,7 +64,7 @@ fs.copyFileSync(
 );
 
 const publicManifest = {
-  name: 'antislop-dev',
+  name: publicPackageName,
   version: internalManifest.version,
   description: internalManifest.description,
   bin: internalManifest.bin,
