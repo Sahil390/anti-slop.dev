@@ -498,6 +498,7 @@ export async function executeCliHybridScan(
   if (
     !options.ai &&
     !effectiveConsent &&
+    !options.revokeAiConsent &&
     keyPresent &&
     isHumanFormat &&
     !isCiEnvironment() &&

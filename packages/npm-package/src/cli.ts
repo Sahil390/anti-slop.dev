@@ -33,7 +33,11 @@ import {
   runCliAuthStatus,
 } from './auth/cli-auth';
 import { logger } from './utils/logger';
-import { promptRefactorApproval, runVerifiedRefactor } from './refactor';
+import {
+  promptRefactorApproval,
+  runVerifiedRefactor,
+  validateRefactorEligibility,
+} from './refactor';
 import {
   configureGeminiApiKey,
   GEMINI_API_KEY_URL,
@@ -43,7 +47,11 @@ import {
 } from './config/gemini-config';
 import { getConfiguredGeminiCredential } from './config/gemini-credentials';
 import { promptHiddenApiKey } from './config/hidden-prompt';
-import { readPersistentAiConsent } from './ai/consent';
+import {
+  readPersistentAiConsent,
+  requireAiConsent,
+  writePersistentAiConsent,
+} from './ai';
 
 const program = new Command();
 
@@ -365,10 +373,24 @@ program
           'Refactor verification requires separate --authorize-validation permission.'
         );
       }
-      const credential = await getConfiguredGeminiCredential();
-      const report = await runVerifiedRefactor(filePath, {
+      const eligiblePath = validateRefactorEligibility(filePath, Boolean(options.aiConsent));
+      let apiKey: string | undefined;
+      try {
+        apiKey = (await getConfiguredGeminiCredential()).key;
+      } catch (error) {
+        const detail = error instanceof Error ? error.message : String(error);
+        throw new Error(
+          `${detail} Configure Gemini with "antislop config set-key" or set GEMINI_API_KEY for CI. Create a key at ${GEMINI_API_KEY_URL}.`
+        );
+      }
+      if (!apiKey) {
+        throw new Error(
+          `No Gemini API key is configured. Run "antislop config set-key" or set GEMINI_API_KEY for CI. Create a key at ${GEMINI_API_KEY_URL}.`
+        );
+      }
+      const report = await runVerifiedRefactor(eligiblePath, {
         consent: Boolean(options.aiConsent),
-        apiKey: credential.key,
+        apiKey,
         model: options.aiModel,
         apply: Boolean(options.apply),
         validate: Boolean(options.validate),
@@ -459,19 +481,41 @@ program
     try {
       let aiApiKey: string | undefined;
       const skipAi = Array.isArray(options.skip) && options.skip.some((stage: string) => /(?:^|[+,])\s*ai\s*(?:$|[+,])/i.test(stage));
-      const aiMayRun =
-        Boolean(options.ai || options.aiConsent || options.saveAiConsent) ||
-        readPersistentAiConsent().consented ||
-        (!isCiEnvironment() && Boolean(process.stdin.isTTY && process.stdout.isTTY));
-      if (!options.offline && !options.dryRun && !skipAi && aiMayRun) {
+      if (options.revokeAiConsent) {
+        writePersistentAiConsent(false);
+      }
+      const aiStageEnabled = !options.offline && !options.dryRun && !skipAi;
+      const effectiveAiConsent =
+        Boolean(options.aiConsent) ||
+        (!options.revokeAiConsent && readPersistentAiConsent().consented);
+      if (options.ai && aiStageEnabled) {
+        requireAiConsent(effectiveAiConsent);
+      }
+      const mayPromptForAiConsent =
+        !options.ai &&
+        !options.revokeAiConsent &&
+        !isCiEnvironment() &&
+        Boolean(process.stdin.isTTY && process.stdout.isTTY);
+      if (aiStageEnabled && (effectiveAiConsent || mayPromptForAiConsent)) {
         try {
-          aiApiKey = (await getConfiguredGeminiCredential()).key;
+          const credential = await getConfiguredGeminiCredential();
+          aiApiKey = credential.key;
         } catch (error) {
-          if (options.ai) throw error;
+          if (options.ai && effectiveAiConsent) {
+            const detail = error instanceof Error ? error.message : String(error);
+            throw new Error(
+              `${detail} Configure Gemini with "antislop config set-key" or set GEMINI_API_KEY for CI. Create a key at ${GEMINI_API_KEY_URL}.`
+            );
+          }
           logger.warn(
             `${error instanceof Error ? error.message : String(error)} AI credentials could not be loaded; continuing with local analysis.`
           );
         }
+      }
+      if (options.ai && aiStageEnabled && effectiveAiConsent && !aiApiKey) {
+        throw new Error(
+          `No Gemini API key is configured. Run "antislop config set-key" or set GEMINI_API_KEY for CI. Create a key at ${GEMINI_API_KEY_URL}.`
+        );
       }
       const uploadUrl =
         typeof options.upload === 'string' ? options.upload : options.dashboardUrl;

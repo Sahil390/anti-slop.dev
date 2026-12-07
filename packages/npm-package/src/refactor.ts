@@ -184,11 +184,8 @@ export async function promptRefactorApproval(): Promise<boolean> {
   }
 }
 
-export async function runVerifiedRefactor(
-  targetPath: string,
-  options: RefactorOptions = {}
-): Promise<RefactorReport> {
-  if (options.consent !== true) {
+export function validateRefactorEligibility(targetPath: string, consent: boolean): string {
+  if (!consent) {
     throw new Error(
       'Verified AI refactoring requires explicit AI consent (pass --ai-consent).'
     );
@@ -203,6 +200,30 @@ export async function runVerifiedRefactor(
       'Verified AI refactoring currently requires a JavaScript/TypeScript file (.js, .jsx, .mjs, .cjs, .ts, .tsx, .mts, .cts); AI refactoring for other languages is not supported.'
     );
   }
+
+  const original = fs.readFileSync(resolved, 'utf-8');
+  const before = analyzeSource(original, path.basename(resolved), {
+    absolutePath: resolved,
+    auditLocalImports: true,
+  });
+  if (before.parseError) {
+    throw new Error(`Original file is not valid syntax: ${before.parseError}`);
+  }
+  if (!before.score) {
+    throw new Error('Deterministic baseline is unavailable for this source file.');
+  }
+  if (before.issues.length === 0) {
+    throw new Error(`${path.basename(resolved)} has no deterministic findings to refactor.`);
+  }
+
+  return resolved;
+}
+
+export async function runVerifiedRefactor(
+  targetPath: string,
+  options: RefactorOptions = {}
+): Promise<RefactorReport> {
+  const resolved = validateRefactorEligibility(targetPath, options.consent === true);
 
   const original = fs.readFileSync(resolved, 'utf-8');
   const fileName = path.basename(resolved);
