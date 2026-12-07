@@ -1,9 +1,13 @@
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import type { SlopIssue } from '@anti-slop/shared';
+import {
+  DEFAULT_DASHBOARD_URL,
+  validateDashboardUrl,
+  type SlopIssue,
+} from '@anti-slop/shared';
 
-export const DEFAULT_DASHBOARD_URL = 'https://anti-slop-dev.vercel.app';
+export { DEFAULT_DASHBOARD_URL };
 const MAX_UPLOAD_ISSUES = 2000;
 const MAX_UPLOAD_BYTES = 900_000;
 
@@ -24,23 +28,6 @@ export interface UploadScanResponse {
   projectId: string;
   issueCount: number;
   status: string;
-}
-
-const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
-
-function validateDashboardUrl(rawUrl: string): string {
-  const parsed = new URL(rawUrl.trim());
-  const isHttps = parsed.protocol === 'https:';
-  const isLocalHttp = parsed.protocol === 'http:' && LOCAL_HOSTS.has(parsed.hostname);
-  if (!isHttps && !isLocalHttp) {
-    throw new Error(
-      'Dashboard URL must use HTTPS (http:// is allowed only for localhost/127.0.0.1).'
-    );
-  }
-  const cleanPath = parsed.pathname
-    .replace(/\/+$/, '')
-    .replace(/\/api\/scans(?:\/ingest)?$/i, '');
-  return parsed.origin + cleanPath;
 }
 
 function resolveProjectRoot(targetPath: string): string {

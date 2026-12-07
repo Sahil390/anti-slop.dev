@@ -27,9 +27,12 @@ describe('Shared Supabase Auth Config & Pipeline', () => {
     expect(normalizeSupabaseUrl('ftp://invalid.example.com')).toBeNull();
   });
 
-  it('validates HTTPS dashboard URLs and allows localhost HTTP only', () => {
-    expect(validateDashboardUrl('https://anti-slop-dev.vercel.app/api/scans/ingest')).toBe(
-      'https://anti-slop-dev.vercel.app'
+  it('validates HTTPS dashboard URLs, normalizes apex domain, and allows localhost HTTP only', () => {
+    expect(validateDashboardUrl('https://www.anti-slop.online/api/scans/ingest')).toBe(
+      'https://www.anti-slop.online'
+    );
+    expect(validateDashboardUrl('https://anti-slop.online/api/scans/ingest')).toBe(
+      'https://www.anti-slop.online'
     );
     expect(validateDashboardUrl('http://localhost:3000/api/scans')).toBe(
       'http://localhost:3000'
@@ -60,7 +63,7 @@ describe('Shared Supabase Auth Config & Pipeline', () => {
   it('builds safe browser auth URLs for CLI and VS Code clients', () => {
     const cliUrl = new URL(
       buildBrowserAuthUrl(
-        'https://anti-slop-dev.vercel.app',
+        'https://www.anti-slop.online',
         'http://127.0.0.1:4444/callback',
         'state123',
         'cli'
@@ -84,7 +87,7 @@ describe('Shared Supabase Auth Config & Pipeline', () => {
       )
     );
 
-    const cfg = await fetchDashboardAuthConfig('https://anti-slop-dev.vercel.app');
+    const cfg = await fetchDashboardAuthConfig('https://www.anti-slop.online');
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(cfg.supabaseUrl).toBe('https://remote.supabase.co');
     expect(cfg.supabaseAnonKey).toBe('sb_publishable_remote');

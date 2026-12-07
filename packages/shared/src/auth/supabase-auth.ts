@@ -1,4 +1,4 @@
-export const DEFAULT_DASHBOARD_URL = 'https://anti-slop-dev.vercel.app';
+export const DEFAULT_DASHBOARD_URL = 'https://www.anti-slop.online';
 export const DEFAULT_SUPABASE_URL = 'https://qyvronlwsumocxfycnie.supabase.co';
 export const DEFAULT_SUPABASE_ANON_KEY = 'sb_publishable_Fi3jqLYN0_Ekx0px2rstOQ_j7Tqe5-B';
 
@@ -64,7 +64,11 @@ export function validateDashboardUrl(rawUrl: string): string {
   const cleanPath = parsed.pathname
     .replace(/\/+$/, '')
     .replace(/\/api\/scans(?:\/ingest)?$/i, '');
-  return parsed.origin + cleanPath;
+  const canonicalOrigin =
+    parsed.origin === 'https://anti-slop.online'
+      ? 'https://www.anti-slop.online'
+      : parsed.origin;
+  return canonicalOrigin + cleanPath;
 }
 
 export function resolveSupabaseAuthConfig(options?: {
