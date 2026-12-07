@@ -2,6 +2,7 @@ import type { Module } from '@swc/core';
 import type { ExtractedImport, SlopIssue } from '@anti-slop/shared';
 import fs from 'node:fs';
 import path from 'node:path';
+import fg from 'fast-glob';
 import { builtinModules } from 'node:module';
 import { randomUUID } from 'node:crypto';
 import { visitAst, offsetToLineColumn, type LineMap } from '../ast/visitor';
@@ -112,6 +113,44 @@ interface TsPathAlias {
 interface ParsedTsConfigOptions {
   baseUrlDir?: string;
   aliases: TsPathAlias[];
+}
+
+function getWorkspacePackageNames(
+  rootDir: string,
+  workspaceConfig: unknown,
+  cache: Map<string, Set<string>>
+): Set<string> {
+  const workspacePatterns = Array.isArray(workspaceConfig)
+    ? workspaceConfig
+    : workspaceConfig &&
+        typeof workspaceConfig === 'object' &&
+        'packages' in workspaceConfig &&
+        Array.isArray(workspaceConfig.packages)
+      ? workspaceConfig.packages
+      : [];
+  if (workspacePatterns.length === 0) return new Set();
+
+  const cached = cache.get(rootDir);
+  if (cached) return cached;
+
+  const manifestPatterns = workspacePatterns
+    .filter((pattern: unknown): pattern is string => typeof pattern === 'string')
+    .map((pattern: string) => path.posix.join(pattern.replace(/\\/g, '/'), 'package.json'));
+  const packageNames = new Set<string>();
+  for (const manifestPath of fg.sync(manifestPatterns, {
+    cwd: rootDir,
+    onlyFiles: true,
+    dot: true,
+  })) {
+    try {
+      const manifest = JSON.parse(fs.readFileSync(path.join(rootDir, manifestPath), 'utf-8'));
+      if (typeof manifest.name === 'string') packageNames.add(manifest.name);
+    } catch {
+      // Ignore malformed workspace package manifests.
+    }
+  }
+  cache.set(rootDir, packageNames);
+  return packageNames;
 }
 
 /**
@@ -311,7 +350,10 @@ function loadTsConfigWithExtends(
   };
 }
 
-function collectDeclaredPackagesAndAliases(startDir: string): {
+function collectDeclaredPackagesAndAliases(
+  startDir: string,
+  workspacePackageCache: Map<string, Set<string>>
+): {
   packages: Set<string>;
   aliases: TsPathAlias[];
   baseUrlDirs: string[];
@@ -335,6 +377,14 @@ function collectDeclaredPackagesAndAliases(startDir: string): {
               packages.add(dep);
             }
           }
+        }
+
+        for (const workspacePackage of getWorkspacePackageNames(
+          current,
+          pkg.workspaces,
+          workspacePackageCache
+        )) {
+          packages.add(workspacePackage);
         }
       } catch {
         // Ignore malformed package.json
@@ -437,6 +487,7 @@ function relativeImportExists(fromFile: string, specifier: string): boolean {
 export function auditImports(imports: ExtractedImport[]): SlopIssue[] {
   const issues: SlopIssue[] = [];
   const contextCache = new Map<string, ReturnType<typeof collectDeclaredPackagesAndAliases>>();
+  const workspacePackageCache = new Map<string, Set<string>>();
 
   for (const imp of imports) {
     if (imp.isRelative) {
@@ -477,7 +528,7 @@ export function auditImports(imports: ExtractedImport[]): SlopIssue[] {
     const dir = path.dirname(imp.absoluteFilePath);
     let ctx = contextCache.get(dir);
     if (!ctx) {
-      ctx = collectDeclaredPackagesAndAliases(dir);
+      ctx = collectDeclaredPackagesAndAliases(dir, workspacePackageCache);
       contextCache.set(dir, ctx);
     }
 

@@ -10,7 +10,6 @@ import {
   offsetToLineColumn,
   trySpanToSourceLocation,
   validateSwcSpan,
-  isAstNode,
   visitAst,
   visitAstWithContext,
 } from '../src/ast/visitor.js';

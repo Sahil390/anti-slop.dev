@@ -28,6 +28,7 @@ const ENV_KEYS = [
   'ANTISLOP_DASHBOARD_URL',
   'CI',
 ];
+const mockGeminiKey = (suffix: string): string => `AIza${suffix}`;
 
 function makeTempDir(): string {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'antislop-002b-'));
@@ -237,7 +238,7 @@ describe('RELEASE-002B multilingual AI coverage', () => {
 
     const report = await runAiHotspotAnalysis({
       consent: true,
-      apiKey: 'AIzaMockedMultilingualKey',
+      apiKey: mockGeminiKey('MockedMultilingualKey'),
       discoveredFiles: discovery.files,
       localIssues: [],
       localScore: createEmptySlopScore(),

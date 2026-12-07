@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 const PACKAGE_ROOT = path.resolve(__dirname, '..');
 const DIST_CLI_PATH = path.join(PACKAGE_ROOT, 'dist', 'cli.js');
 const TEMP_DIRS: string[] = [];
+const mockGeminiKey = (suffix: string): string => `AIza${suffix}`;
 
 interface CliSandbox {
   readonly root: string;
@@ -221,12 +222,12 @@ describe('RELEASE-001-HOTFIX headless credential handling', () => {
 
   it('uses an environment key before the unavailable keyring', () => {
     const sandbox = createSandbox();
-    sandbox.env.GEMINI_API_KEY = 'AIzaMockEnvironmentCredential123';
+    sandbox.env.GEMINI_API_KEY = mockGeminiKey('MockEnvironmentCredential123');
     const result = runCli(sandbox, ['config', 'status']);
 
     expect(result.status).toBe(0);
     expect(result.stdout).toMatch(/environment/i);
-    expect(result.stdout).not.toContain('AIzaMockEnvironmentCredential123');
+    expect(result.stdout).not.toContain(mockGeminiKey('MockEnvironmentCredential123'));
     expect(keyringWasCalled(sandbox)).toBe(false);
   });
 });

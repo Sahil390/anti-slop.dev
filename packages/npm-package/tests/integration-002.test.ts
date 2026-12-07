@@ -19,6 +19,7 @@ const PACKAGE_ROOT = path.resolve(__dirname, '..');
 const DIST_CLI_PATH = path.join(PACKAGE_ROOT, 'dist', 'cli.js');
 const DIST_EXTENSION_AI_DIR = path.join(PACKAGE_ROOT, 'dist', 'extension-ai');
 const TEMP_DIRS: string[] = [];
+const mockGeminiKey = (suffix: string): string => `AIza${suffix}`;
 const ORIGINAL_FETCH = globalThis.fetch;
 const ORIGINAL_ENV_KEYS = [
   'GEMINI_API_KEY',
@@ -283,7 +284,7 @@ describe('INTEGRATION-002: build-time reuse of extension AI modules in CLI', () 
       concurrency: 1,
       ai: true,
       aiConsent: true,
-      aiApiKey: 'AIzaMockSecretKey',
+      aiApiKey: mockGeminiKey('MockSecretKey'),
     });
     expect(cleanScan.ai!.hotspotFiles).toEqual([]);
     expect(cleanScan.ai!.analyzedFiles).toEqual([]);

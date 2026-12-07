@@ -25,6 +25,7 @@ const ORIGINAL_GEMINI_KEY = process.env.GEMINI_API_KEY;
 const ORIGINAL_GOOGLE_KEY = process.env.GOOGLE_API_KEY;
 const CLI_PATH = path.resolve(__dirname, '../dist/cli.js');
 const GEMINI_CLIENT_PATH = path.resolve(__dirname, '../dist/extension-ai/gemini-client.js');
+const mockGeminiKey = (suffix: string): string => `AIza${suffix}`;
 
 function geminiErrorResponse(status: number, statusText: string, message: string): Response {
   return new Response(
@@ -110,20 +111,20 @@ describe('RELEASE-002A Gemini credentials', () => {
   });
 
   it('validates replacement keys before saving and preserves the current key on rejection', async () => {
-    await storeGeminiApiKey('AIzaExistingWorkingKey123');
-    const candidate = 'AIzaRejectedReplacement456';
+    await storeGeminiApiKey(mockGeminiKey('ExistingWorkingKey123'));
+    const candidate = mockGeminiKey('RejectedReplacement456');
     globalThis.fetch = (async () =>
       geminiErrorResponse(400, 'INVALID_ARGUMENT', `API_KEY_INVALID ${candidate}`)) as typeof fetch;
 
     await expect(configureGeminiApiKey(candidate)).rejects.toThrow(/invalid, revoked, or unauthorized/i);
     expect(await getConfiguredGeminiCredential()).toEqual({
-      key: 'AIzaExistingWorkingKey123',
+      key: mockGeminiKey('ExistingWorkingKey123'),
       source: 'keyring',
     });
   });
 
   it('distinguishes quota exhaustion and saves a key accepted by the API despite exhausted quota', async () => {
-    const candidate = 'AIzaQuotaLimitedKey123';
+    const candidate = mockGeminiKey('QuotaLimitedKey123');
     globalThis.fetch = (async () =>
       geminiErrorResponse(429, 'RESOURCE_EXHAUSTED', 'Quota exceeded')) as typeof fetch;
 
@@ -139,33 +140,33 @@ describe('RELEASE-002A Gemini credentials', () => {
   it('classifies revoked keys, missing models, service outages, network failures, and timeouts', async () => {
     globalThis.fetch = (async () =>
       geminiErrorResponse(401, 'UNAUTHENTICATED', 'Credential revoked')) as typeof fetch;
-    await expect(validateGeminiApiKeyCandidate('AIzaRevokedCredential123')).resolves.toMatchObject({
+    await expect(validateGeminiApiKeyCandidate(mockGeminiKey('RevokedCredential123'))).resolves.toMatchObject({
       valid: false,
       error: expect.stringMatching(/invalid, revoked, or unauthorized/i),
     });
 
     globalThis.fetch = (async () =>
       geminiErrorResponse(404, 'NOT_FOUND', 'Model not found')) as typeof fetch;
-    await expect(validateGeminiApiKeyCandidate('AIzaUnavailableModels123')).resolves.toMatchObject({
+    await expect(validateGeminiApiKeyCandidate(mockGeminiKey('UnavailableModels123'))).resolves.toMatchObject({
       valid: false,
       error: expect.stringMatching(/all configured gemini models are unavailable/i),
     });
 
     globalThis.fetch = (async () =>
       geminiErrorResponse(503, 'UNAVAILABLE', 'Service unavailable')) as typeof fetch;
-    await storeGeminiApiKey('AIzaStillWorkingCredential123');
-    await expect(configureGeminiApiKey('AIzaTemporaryOutage123')).rejects.toThrow(
+    await storeGeminiApiKey(mockGeminiKey('StillWorkingCredential123'));
+    await expect(configureGeminiApiKey(mockGeminiKey('TemporaryOutage123'))).rejects.toThrow(
       /temporarily unavailable/i
     );
     expect(await getConfiguredGeminiCredential()).toEqual({
-      key: 'AIzaStillWorkingCredential123',
+      key: mockGeminiKey('StillWorkingCredential123'),
       source: 'keyring',
     });
 
     globalThis.fetch = (async () => {
       throw new TypeError('fetch failed');
     }) as typeof fetch;
-    await expect(validateGeminiApiKeyCandidate('AIzaNetworkFailure123')).resolves.toMatchObject({
+    await expect(validateGeminiApiKeyCandidate(mockGeminiKey('NetworkFailure123'))).resolves.toMatchObject({
       valid: false,
       error: expect.stringMatching(/network request could not complete/i),
     });
@@ -174,7 +175,7 @@ describe('RELEASE-002A Gemini credentials', () => {
       throw new DOMException('Request timed out', 'TimeoutError');
     }) as typeof fetch;
     await expect(
-      validateGeminiApiKeyCandidate('AIzaTimedOutValidation123', 25)
+      validateGeminiApiKeyCandidate(mockGeminiKey('TimedOutValidation123'), 25)
     ).resolves.toMatchObject({
       valid: false,
       error: expect.stringMatching(/validation timed out/i),
@@ -182,7 +183,7 @@ describe('RELEASE-002A Gemini credentials', () => {
   });
 
   it('redacts candidate credentials from validation errors and removes VS Code-only guidance', async () => {
-    const candidate = 'AIzaCredentialMustBeRedacted123';
+    const candidate = mockGeminiKey('CredentialMustBeRedacted123');
     globalThis.fetch = (async () =>
       geminiErrorResponse(400, 'INVALID_ARGUMENT', `API_KEY_INVALID ${candidate}`)) as typeof fetch;
 
@@ -194,7 +195,7 @@ describe('RELEASE-002A Gemini credentials', () => {
   });
 
   it('validates a saved key through the existing Gemini SDK without exposing it', async () => {
-    await storeGeminiApiKey('AIzaMockedCredential789');
+    await storeGeminiApiKey(mockGeminiKey('MockedCredential789'));
     let requestUrl = '';
     globalThis.fetch = (async (input: RequestInfo | URL) => {
       requestUrl = String(input);
@@ -211,7 +212,7 @@ describe('RELEASE-002A Gemini credentials', () => {
     expect(requestUrl).toContain(
       'generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent'
     );
-    expect(requestUrl).not.toContain('AIzaMockedCredential789');
+    expect(requestUrl).not.toContain(mockGeminiKey('MockedCredential789'));
   });
 
   it('reads terminal input in raw mode without echoing the API key', async () => {
@@ -233,7 +234,7 @@ describe('RELEASE-002A Gemini credentials', () => {
     input.write('AIzaHiddenPromptKey123\n');
 
     await expect(pending).resolves.toBe('AIzaHiddenPromptKey123');
-    expect(output.join('')).not.toContain('AIzaHiddenPromptKey123');
+    expect(output.join('')).not.toContain(mockGeminiKey('HiddenPromptKey123'));
     expect(input.isRaw).toBe(false);
     expect(input.isPaused()).toBe(true);
     expect(input.listenerCount('keypress')).toBe(0);
@@ -278,7 +279,7 @@ describe('RELEASE-002A Gemini credentials', () => {
     expect(help).toContain('test-key');
     expect(help).toContain('remove-key');
 
-    const secret = 'AIzaMustRemainHidden012345';
+    const secret = mockGeminiKey('MustRemainHidden012345');
     const status = execFileSync(process.execPath, [CLI_PATH, 'config', 'status'], {
       encoding: 'utf-8',
       env: { ...process.env, GEMINI_API_KEY: secret },

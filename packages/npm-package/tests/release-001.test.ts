@@ -79,6 +79,22 @@ describe('RELEASE-001: standalone npm package preparation', () => {
       'shared',
       'package.json'
     ))).toBe(true);
+    expect(fs.existsSync(path.join(
+      PACKAGE_ROOT,
+      'dist',
+      'node_modules',
+      '@anti-slop',
+      'shared',
+      'index.d.ts'
+    ))).toBe(true);
+    expect(fs.existsSync(path.join(
+      PACKAGE_ROOT,
+      'dist',
+      'node_modules',
+      '@anti-slop',
+      'shared',
+      'index.js'
+    ))).toBe(true);
   });
 
   it('reports discovered and locally analyzed files with the sum of executed stages', () => {

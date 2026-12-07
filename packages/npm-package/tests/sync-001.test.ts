@@ -36,6 +36,7 @@ const ENV_KEYS = [
   'ANTISLOP_DASHBOARD_URL',
   'CI',
 ] as const;
+const mockCredential = (...parts: string[]): string => parts.join('');
 
 let savedEnv: Record<string, string | undefined> = {};
 
@@ -86,12 +87,14 @@ describe('SYNC-001: merged CLI, Supabase auth, upload guards, and permission sep
       dashboardUrl: 'https://anti-slop-dev.vercel.app',
       supabaseUrl: 'https://example.supabase.co',
       supabaseAnonKey: 'sb_publishable_test_key_12345',
-      syncToken: 'as_live_test_sync_token_123456',
+      syncToken: mockCredential('as_live_', 'test_sync_token_123456'),
       user: { id: 'u-1', email: 'dev@example.com' },
       updatedAt: new Date().toISOString(),
     });
 
-    expect(loadStoredAuthSession()?.syncToken).toBe('as_live_test_sync_token_123456');
+    expect(loadStoredAuthSession()?.syncToken).toBe(
+      mockCredential('as_live_', 'test_sync_token_123456')
+    );
     expect(readPersistentAiConsent().consented).toBe(false);
     expect(readProjectCommandAuthorization(repoDir).authorized).toBe(false);
 
@@ -127,7 +130,7 @@ describe('SYNC-001: merged CLI, Supabase auth, upload guards, and permission sep
       dashboardUrl: 'https://anti-slop-dev.vercel.app',
       supabaseUrl: 'https://example.supabase.co',
       supabaseAnonKey: 'sb_publishable_test_key_12345',
-      syncToken: 'as_live_valid_sync_token_99999',
+      syncToken: mockCredential('as_live_', 'valid_sync_token_99999'),
       user: { id: 'u-1', email: 'dev@example.com' },
       updatedAt: new Date().toISOString(),
     });
@@ -176,7 +179,13 @@ describe('SYNC-001: merged CLI, Supabase auth, upload guards, and permission sep
       );
     }) as typeof fetch;
 
-    const secretJwt = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyMSJ9.signaturepart123';
+    const secretJwt = mockCredential(
+      'eyJhbGciOiJIUzI1NiJ9',
+      '.',
+      'eyJzdWIiOiJ1c2VyMSJ9',
+      '.',
+      'signaturepart123'
+    );
     const issues: SlopIssue[] = [
       {
         id: 'sec-1',
@@ -194,7 +203,7 @@ describe('SYNC-001: merged CLI, Supabase auth, upload guards, and permission sep
     await uploadScanToDashboard({
       targetPath: repoDir,
       dashboardUrl: 'https://anti-slop-dev.vercel.app',
-      token: 'as_live_upload_bearer_token_1234',
+      token: mockCredential('as_live_', 'upload_bearer_token_1234'),
       issues,
       totalFiles: 1,
       durationMs: 10,
@@ -202,8 +211,8 @@ describe('SYNC-001: merged CLI, Supabase auth, upload guards, and permission sep
     });
 
     expect(capturedBody).not.toContain('as_live_secret_token_value_999');
-    expect(capturedBody).not.toContain('AIzaSecretKeyValue1234567890');
-    expect(capturedBody).not.toContain('sk-live-secretvalue12345678');
+    expect(capturedBody).not.toContain(mockCredential('AIza', 'SecretKeyValue1234567890'));
+    expect(capturedBody).not.toContain(mockCredential('sk-', 'live-secretvalue12345678'));
     expect(capturedBody).not.toContain('signaturepart123');
     expect(capturedBody).toContain('[REDACTED');
   });
@@ -246,7 +255,7 @@ describe('SYNC-001: merged CLI, Supabase auth, upload guards, and permission sep
       dashboardUrl: 'https://anti-slop-dev.vercel.app',
       supabaseUrl: 'https://example.supabase.co',
       supabaseAnonKey: 'sb_publishable_test_key_12345',
-      syncToken: 'as_live_valid_sync_token_99999',
+      syncToken: mockCredential('as_live_', 'valid_sync_token_99999'),
       user: { id: 'u-1', email: 'dev@example.com' },
       updatedAt: new Date().toISOString(),
     });
