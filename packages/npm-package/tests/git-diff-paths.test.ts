@@ -10,6 +10,7 @@ import {
   tagDiffIssuesAndImpact,
   type GitDiffContext,
 } from '../src/analysis/git-diff.js';
+import { runScanPipeline } from '../src/orchestrator.js';
 import type { CodebaseMetrics, SlopIssue } from '@anti-slop/shared';
 
 const emptyMetrics: CodebaseMetrics = {
@@ -35,6 +36,17 @@ function makeIssue(file: string, line: number = 1): SlopIssue {
     explanation: 'test',
     location: { file, line, column: 1, endLine: line, endColumn: 10 },
   };
+}
+
+function initGitRepo(dir: string): void {
+  execFileSync('git', ['init', '-b', 'main'], { cwd: dir, stdio: 'pipe' });
+  execFileSync('git', ['config', 'user.email', 'dev@example.com'], { cwd: dir, stdio: 'pipe' });
+  execFileSync('git', ['config', 'user.name', 'Dev'], { cwd: dir, stdio: 'pipe' });
+}
+
+function commitAll(dir: string, message: string): void {
+  execFileSync('git', ['add', '.'], { cwd: dir, stdio: 'pipe' });
+  execFileSync('git', ['commit', '-m', message], { cwd: dir, stdio: 'pipe' });
 }
 
 describe('Task E: Git path normalization and Windows short/long path canonicalization', () => {
@@ -147,6 +159,7 @@ describe('Task E: Git path normalization and Windows short/long path canonicaliz
       const canonicalRepo = canonicalizePath(tmpDir);
       const gitContext: GitDiffContext = {
         isGitRepo: true,
+        diffAvailable: true,
         repoRoot: canonicalRepo,
         changedFiles: new Set(['src/a.ts']),
         changedLinesByFile: new Map([['src/a.ts', new Set([1])]]),
@@ -181,6 +194,7 @@ describe('Task E: Git path normalization and Windows short/long path canonicaliz
       const canonicalRepo = canonicalizePath(tmpDir);
       const gitContext: GitDiffContext = {
         isGitRepo: true,
+        diffAvailable: true,
         repoRoot: canonicalRepo,
         changedFiles: new Set(['src/Component.ts']),
         changedLinesByFile: new Map([['src/Component.ts', new Set([1])]]),
@@ -234,6 +248,108 @@ describe('Task E: Git path normalization and Windows short/long path canonicaliz
       );
       expect(tagged.issues[0].introducedInDiff).toBe(true);
       expect(tagged.issues[1].introducedInDiff).toBe(false);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('captures Git diffs larger than the default child-process buffer', () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'antislop-large-diff-'));
+    try {
+      initGitRepo(tmpDir);
+      const oldLines = Array.from(
+        { length: 700 },
+        (_, index) => `const value${index} = "${'a'.repeat(1200)}";`
+      );
+      const newLines = Array.from(
+        { length: 700 },
+        (_, index) => `const value${index} = "${'b'.repeat(1200)}";`
+      );
+      fs.writeFileSync(path.join(tmpDir, 'large.ts'), `${oldLines.join('\n')}\n`);
+      commitAll(tmpDir, 'baseline');
+      execFileSync('git', ['checkout', '-b', 'feature'], { cwd: tmpDir, stdio: 'pipe' });
+      fs.writeFileSync(path.join(tmpDir, 'large.ts'), `${newLines.join('\n')}\n`);
+      commitAll(tmpDir, 'large change');
+
+      const context = analyzeGitDiffAndAttribution(tmpDir, 'main', 'HEAD');
+      expect(context.diffAvailable).toBe(true);
+      expect(context.changedFiles.has('large.ts')).toBe(true);
+      expect(context.changedLinesByFile.get('large.ts')?.size).toBe(700);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('fails explicit diff analysis for invalid refs instead of treating it as an empty diff', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'antislop-invalid-ref-'));
+    try {
+      initGitRepo(tmpDir);
+      fs.writeFileSync(path.join(tmpDir, 'sample.ts'), 'export const value = 1;\n');
+      commitAll(tmpDir, 'baseline');
+
+      expect(() => analyzeGitDiffAndAttribution(tmpDir, 'missing-base', 'HEAD')).toThrow(
+        /Explicit PR Git diff analysis failed.*missing-base/i
+      );
+      await expect(
+        runScanPipeline({
+          targetPath: tmpDir,
+          baseRef: 'missing-base',
+          headRef: 'HEAD',
+          concurrency: 1,
+        })
+      ).rejects.toThrow(/Explicit PR Git diff analysis failed.*missing-base/i);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('distinguishes unchanged files and valid empty PR diffs from changed lines', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'antislop-empty-diff-'));
+    try {
+      initGitRepo(tmpDir);
+      fs.writeFileSync(path.join(tmpDir, 'unchanged.ts'), 'debugger;\n');
+      fs.writeFileSync(
+        path.join(tmpDir, 'changed.ts'),
+        'export const first = 1;\nexport const second = 2;\n'
+      );
+      commitAll(tmpDir, 'baseline');
+      execFileSync('git', ['checkout', '-b', 'feature'], { cwd: tmpDir, stdio: 'pipe' });
+      fs.writeFileSync(path.join(tmpDir, 'changed.ts'), 'export const first = 1;\ndebugger;\n');
+      commitAll(tmpDir, 'change one line');
+
+      const context = analyzeGitDiffAndAttribution(tmpDir, 'main', 'HEAD');
+      expect(context.changedFiles.has('changed.ts')).toBe(true);
+      expect(context.changedFiles.has('unchanged.ts')).toBe(false);
+      expect(context.changedLinesByFile.get('changed.ts')).toEqual(new Set([2]));
+
+      const tagged = tagDiffIssuesAndImpact(
+        [
+          makeIssue('unchanged.ts', 1),
+          makeIssue('changed.ts', 1),
+          makeIssue('changed.ts', 2),
+        ],
+        context,
+        tmpDir,
+        emptyMetrics
+      );
+      expect(tagged.issues.map((issue) => issue.introducedInDiff)).toEqual([
+        false,
+        false,
+        true,
+      ]);
+
+      const emptyContext = analyzeGitDiffAndAttribution(tmpDir, 'HEAD', 'HEAD');
+      expect(emptyContext.diffAvailable).toBe(true);
+      expect(emptyContext.changedFiles.size).toBe(0);
+      const emptyPipeline = await runScanPipeline({
+        targetPath: tmpDir,
+        baseRef: 'HEAD',
+        headRef: 'HEAD',
+        concurrency: 1,
+      });
+      expect(emptyPipeline.diffScoped).toBe(true);
+      expect(emptyPipeline.maintenanceImpact.newIssuesCount).toBe(0);
+      expect(emptyPipeline.maintenanceImpact.preExistingIssuesCount).toBeGreaterThan(0);
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }

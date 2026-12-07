@@ -580,6 +580,11 @@ export async function runScanPipeline(options: ShadowScanOptions): Promise<Pipel
     options.baseRef,
     options.headRef || 'HEAD'
   );
+  if (options.diffOnly && !gitContext.isGitRepo) {
+    throw new Error(
+      'Diff-only analysis requires a Git repository; refusing whole-repository attribution.'
+    );
+  }
   const archRoot = gitContext.isGitRepo ? gitContext.repoRoot : baseDir;
   const archIssues = detectArchitectureViolations(allImports, archRoot, projectConfig);
 
@@ -591,12 +596,18 @@ export async function runScanPipeline(options: ShadowScanOptions): Promise<Pipel
     issues: taggedIssues,
     aiAttribution,
     maintenanceImpact,
-  } = tagDiffIssuesAndImpact(rawIssues, gitContext, baseDir, rawMetrics);
+  } = tagDiffIssuesAndImpact(
+    rawIssues,
+    gitContext,
+    baseDir,
+    rawMetrics,
+    Boolean(options.diffOnly)
+  );
 
   const diffScoped =
     Boolean(options.baseRef || options.diffOnly) &&
     gitContext.isGitRepo &&
-    gitContext.changedFiles.size > 0;
+    gitContext.diffAvailable === true;
 
   const finalIssues = options.diffOnly && diffScoped
     ? taggedIssues.filter((i) => i.introducedInDiff)
