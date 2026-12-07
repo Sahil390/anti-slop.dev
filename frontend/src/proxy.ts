@@ -2,6 +2,9 @@ import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
 import { getSupabasePublicConfig } from "@/lib/supabase/config";
 
+const CANONICAL_ORIGIN = "https://www.anti-slop.online";
+const REDIRECT_FROM_HOSTS = new Set(["anti-slop-dev.vercel.app", "anti-slop.online"]);
+
 function copyCookies(source: NextResponse, target: NextResponse) {
   source.cookies.getAll().forEach((cookie) => {
     target.cookies.set(cookie);
@@ -9,6 +12,35 @@ function copyCookies(source: NextResponse, target: NextResponse) {
 }
 
 export async function proxy(request: NextRequest) {
+  const pathname = request.nextUrl.pathname;
+  const hostHeader = (
+    request.headers.get("x-forwarded-host") ||
+    request.headers.get("host") ||
+    ""
+  )
+    .split(":")[0]
+    .toLowerCase();
+
+  if (
+    REDIRECT_FROM_HOSTS.has(hostHeader) &&
+    !pathname.startsWith("/api/") &&
+    (request.method === "GET" || request.method === "HEAD")
+  ) {
+    const targetUrl = new URL(`${pathname}${request.nextUrl.search}`, CANONICAL_ORIGIN);
+    return NextResponse.redirect(targetUrl, 308);
+  }
+
+  const isAuthOrDashboardRoute =
+    pathname.startsWith("/dashboard") ||
+    pathname.startsWith("/auth/cli") ||
+    pathname === "/login" ||
+    pathname === "/signup" ||
+    pathname === "/auth/callback";
+
+  if (!isAuthOrDashboardRoute) {
+    return NextResponse.next({ request });
+  }
+
   const config = getSupabasePublicConfig();
   if (!config) {
     return NextResponse.next({ request });
@@ -41,8 +73,6 @@ export async function proxy(request: NextRequest) {
     return response;
   }
 
-  const pathname = request.nextUrl.pathname;
-
   if (!user && (pathname.startsWith("/dashboard") || pathname.startsWith("/auth/cli"))) {
     const loginUrl = request.nextUrl.clone();
     loginUrl.pathname = "/login";
@@ -65,11 +95,5 @@ export async function proxy(request: NextRequest) {
 }
 
 export const config = {
-  matcher: [
-    "/dashboard/:path*",
-    "/auth/cli",
-    "/login",
-    "/signup",
-    "/auth/callback",
-  ],
+  matcher: ["/((?!api|_next/static|_next/image|favicon.ico).*)"],
 };

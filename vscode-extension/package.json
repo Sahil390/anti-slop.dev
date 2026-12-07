@@ -178,7 +178,7 @@
         "antiSlop.dashboardUrl": {
           "type": "string",
           "scope": "application",
-          "default": "https://anti-slop-dev.vercel.app",
+          "default": "https://www.anti-slop.online",
           "description": "Anti-Slop Audit Dashboard base URL for syncing VS Code analysis results",
           "order": 9
         },

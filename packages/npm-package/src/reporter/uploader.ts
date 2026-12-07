@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
-  DEFAULT_DASHBOARD_URL as SHARED_DEFAULT_DASHBOARD_URL,
+  DEFAULT_DASHBOARD_URL,
   resolveEffectiveBearerToken,
   validateDashboardUrl,
   type SlopCategory,
@@ -18,7 +18,7 @@ import {
   type GroupedHybridReport,
 } from './hybrid';
 
-export const DEFAULT_DASHBOARD_URL = SHARED_DEFAULT_DASHBOARD_URL;
+export { DEFAULT_DASHBOARD_URL };
 const MAX_UPLOAD_ISSUES = 2000;
 const MAX_UPLOAD_BYTES = 900_000;
 

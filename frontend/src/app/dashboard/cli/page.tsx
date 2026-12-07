@@ -44,7 +44,7 @@ export default async function CliSyncPage() {
           <pre className="bg-[#0a0a0a] border border-white/10 rounded-lg p-4 text-xs font-mono text-terminal-green overflow-x-auto">
             <code>{`npx @anti-slop/npm-package auth login
 npx @anti-slop/npm-package scan . --upload
-# or override URL: --dashboard-url https://anti-slop-dev.vercel.app`}</code>
+# or override URL: --dashboard-url https://www.anti-slop.online`}</code>
           </pre>
         </div>
 
