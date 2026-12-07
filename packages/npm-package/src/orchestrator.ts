@@ -14,6 +14,7 @@ import type {
   WorkerBatchResult,
 } from '@anti-slop/shared';
 import { discoverFiles } from './discovery';
+import { cliFileTypeRegistry } from './discovery/file-types';
 import { createFileBatches, getDefaultConcurrency, WorkerPool } from './workers';
 import type {
   LocalWorkerBatchResult,
@@ -27,6 +28,7 @@ import {
   loadBundledDefaultKnowledgeRulePack,
   loadRulePack,
   resolveDefaultKnowledgeRulePackPath,
+  resolveRuleLanguage,
   selectRulePackRules,
   type RulePack,
   type RuntimeBudgetLimits,
@@ -41,6 +43,11 @@ import {
 } from './analysis/git-diff';
 import { evaluateQualityGate } from './analysis/gate';
 import { aggregateCodebaseMetrics, computeSlopScore } from './analysis/metrics';
+import {
+  buildScanCoverage,
+  createEmptySlopScore,
+  type ScanCoverage,
+} from './analysis/coverage';
 import { loadProjectConfig } from './config/loader';
 import { applyFixesToWorkspace, type FixApplicationResult } from './fixer/autofix';
 import {
@@ -106,16 +113,17 @@ export interface ShadowScanOptions extends ScanOptions {
 
 export interface PipelineResult {
   discovery: FileDiscoveryResult;
+  coverage: ScanCoverage;
   batchResults: WorkerBatchResult[];
   issues: SlopIssue[];
   totalProcessedFiles: number;
   totalDurationMs: number;
   metrics: CodebaseMetrics;
-  score: SlopScoreBreakdown;
+  score: SlopScoreBreakdown | null;
   projectConfig: AntiSlopProjectConfig;
   aiAttribution: AiDebtAttribution;
   maintenanceImpact: MaintenanceImpact;
-  gateResult: QualityGateResult;
+  gateResult: QualityGateResult | null;
   diffScoped: boolean;
   fixResult?: FixApplicationResult;
   productionAnalysis?: ShadowScanReport;
@@ -397,7 +405,15 @@ export async function runScanPipeline(options: ShadowScanOptions): Promise<Pipel
     logger.info(`Scanning target: "${options.targetPath || process.cwd()}"`);
   }
 
-  const discovery = await discoverFiles(mergedOptions);
+  const discovery = await discoverFiles(mergedOptions, cliFileTypeRegistry);
+  if (
+    options.fix &&
+    !discovery.files.some((file) => resolveRuleLanguage(file.relativePath) !== null)
+  ) {
+    throw new Error(
+      'Deterministic --fix only supports JavaScript/TypeScript source files (.js, .jsx, .mjs, .cjs, .ts, .tsx, .mts, .cts). No supported files were discovered.'
+    );
+  }
 
   if (options.verbose || options.dryRun) {
     logger.printDiscoverySummary(discovery, concurrency);
@@ -415,20 +431,6 @@ export async function runScanPipeline(options: ShadowScanOptions): Promise<Pipel
     narratorCommentCount: 0,
     fixableIssueCount: 0,
     architectureViolationCount: 0,
-  };
-  const emptyScore: SlopScoreBreakdown = {
-    slopIndex: 0,
-    grade: 'A',
-    penalties: {
-      artifact: 0,
-      logic: 0,
-      security: 0,
-      tailwind: 0,
-      component: 0,
-      clones: 0,
-      complexity: 0,
-      architecture: 0,
-    },
   };
   const emptyAttribution: AiDebtAttribution = {
     aiAttributedCommits: [],
@@ -448,23 +450,26 @@ export async function runScanPipeline(options: ShadowScanOptions): Promise<Pipel
     annualMaintenanceHours: 0,
     riskLevel: 'low',
   };
-  const emptyGate: QualityGateResult = { passed: true, checks: [] };
-
   if (options.dryRun) {
     const totalDurationMs = Math.round(performance.now() - pipelineStart);
     logger.success(`Dry run completed in ${totalDurationMs}ms. Ready for Stage 2.`);
     return {
       discovery,
+      coverage: buildScanCoverage(discovery.files, [], {
+        localSkipped: true,
+        aiSkipped: true,
+        discoveryIgnoredFiles: discovery.ignoredCount,
+      }),
       batchResults: [],
       issues: [],
       totalProcessedFiles: discovery.totalCount,
       totalDurationMs,
       metrics: emptyMetrics,
-      score: emptyScore,
+      score: null,
       projectConfig,
       aiAttribution: emptyAttribution,
       maintenanceImpact: emptyImpact,
-      gateResult: emptyGate,
+      gateResult: null,
       diffScoped: false,
     };
   }
@@ -489,16 +494,19 @@ export async function runScanPipeline(options: ShadowScanOptions): Promise<Pipel
       : undefined;
     return {
       discovery,
+      coverage: buildScanCoverage(discovery.files, [], {
+        discoveryIgnoredFiles: discovery.ignoredCount,
+      }),
       batchResults: [],
       issues: [],
       totalProcessedFiles: 0,
       totalDurationMs: Math.round(performance.now() - pipelineStart),
       metrics: emptyMetrics,
-      score: emptyScore,
+      score: null,
       projectConfig,
       aiAttribution: emptyAttribution,
       maintenanceImpact: emptyImpact,
-      gateResult: emptyGate,
+      gateResult: null,
       diffScoped: false,
       productionAnalysis,
       ...(shadow ? { shadow } : {}),
@@ -551,6 +559,9 @@ export async function runScanPipeline(options: ShadowScanOptions): Promise<Pipel
     : undefined;
 
   const totalProcessedFiles = batchResults.reduce((sum, r) => sum + r.processedFiles, 0);
+  const localCoverage = buildScanCoverage(discovery.files, batchResults, {
+    discoveryIgnoredFiles: discovery.ignoredCount,
+  });
   const workerIssues = batchResults.flatMap((r) => r.issues);
   const allFingerprints = batchResults.flatMap((r) => r.fingerprints ?? []);
   const allImports = batchResults.flatMap((r) => r.imports ?? []);
@@ -602,18 +613,22 @@ export async function runScanPipeline(options: ShadowScanOptions): Promise<Pipel
 
   // 6. Compute deterministic metrics, Slop Index, and CI/CD Quality Gate
   const metrics = aggregateCodebaseMetrics(allFileMetrics, finalIssues);
-  const score = computeSlopScore(finalIssues, metrics, totalProcessedFiles);
+  const score = localCoverage.deterministicAvailable
+    ? computeSlopScore(finalIssues, metrics, localCoverage.locallyAnalyzedFiles)
+    : null;
   const gateConfig = {
     ...(projectConfig.gate ?? {}),
     ...(options.gateOverrides ?? {}),
   };
-  const gateResult = evaluateQualityGate(
-    finalIssues,
-    score,
-    maintenanceImpact,
-    gateConfig,
-    diffScoped
-  );
+  const gateResult = score
+    ? evaluateQualityGate(
+        finalIssues,
+        score,
+        maintenanceImpact,
+        gateConfig,
+        diffScoped
+      )
+    : null;
 
   // 7. Optional consent-gated AI hotspot audit using extension SkillManager & GeminiService
   const ai =
@@ -622,12 +637,13 @@ export async function runScanPipeline(options: ShadowScanOptions): Promise<Pipel
           consent: options.aiConsent,
           discoveredFiles: discovery.files,
           localIssues: finalIssues,
-          localScore: score,
+          localScore: score ?? createEmptySlopScore(),
           skills: options.aiSkills,
           category: options.aiCategory,
           model: options.aiModel,
           apiKey: options.aiApiKey,
           maxFiles: options.aiMaxFiles,
+          localAnalysisUnavailable: !localCoverage.deterministicAvailable,
           logger: options.verbose ? (msg) => logger.warn(msg) : undefined,
         })
       : undefined;
@@ -642,6 +658,10 @@ export async function runScanPipeline(options: ShadowScanOptions): Promise<Pipel
 
   return {
     discovery,
+    coverage: buildScanCoverage(discovery.files, batchResults, {
+      aiReport: ai,
+      discoveryIgnoredFiles: discovery.ignoredCount,
+    }),
     batchResults,
     issues: finalIssues,
     totalProcessedFiles,

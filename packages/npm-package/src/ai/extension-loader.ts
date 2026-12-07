@@ -67,7 +67,10 @@ export interface ExtensionGeminiService {
   getApiKey(): Promise<{ key: string | undefined; source: 'secrets' | 'config' | 'env' | 'none' }>;
   storeApiKey(apiKey: string): Promise<void>;
   clearApiKey(): Promise<void>;
-  validateApiKey(keyToTest?: string): Promise<{ valid: boolean; error?: string }>;
+  validateApiKey(
+    keyToTest?: string,
+    requestTimeoutMs?: number
+  ): Promise<{ valid: boolean; error?: string }>;
   ensureInitialized(): Promise<boolean>;
   generateWithRetry(
     prompt: string,
@@ -141,6 +144,7 @@ export function resolveExtensionAiDir(): string {
   const candidates = [
     path.resolve(__dirname, '..', 'extension-ai'),
     path.resolve(__dirname, '..', '..', 'dist', 'extension-ai'),
+    path.resolve(__dirname, 'extension-ai'),
   ];
 
   for (const candidate of candidates) {

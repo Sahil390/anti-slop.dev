@@ -10,6 +10,7 @@ import type {
 } from '@anti-slop/shared';
 import type { AiScanReport } from '../ai';
 import type { CodeValidationReport } from '../validation';
+import type { ScanCoverage } from '../analysis/coverage';
 import {
   buildAiCopyContextPreamble,
   formatGroupedFindingForAi,
@@ -32,16 +33,17 @@ export interface HtmlReportInput {
   readonly aiDurationMs?: number;
   readonly localSkipped?: boolean;
   readonly stages?: CliStageSummary;
-  readonly score: SlopScoreBreakdown;
+  readonly score: SlopScoreBreakdown | null;
   readonly metrics: CodebaseMetrics;
   readonly issues: readonly SlopIssue[];
-  readonly gateResult?: QualityGateResult;
+  readonly gateResult?: QualityGateResult | null;
   readonly maintenanceImpact?: MaintenanceImpact;
   readonly aiAttribution?: AiDebtAttribution;
   readonly validation?: CodeValidationReport;
   readonly ai?: AiScanReport;
   readonly aiFallbackWarning?: string;
   readonly groupedReport?: GroupedHybridReport;
+  readonly coverage?: ScanCoverage;
 }
 
 const MAX_VALIDATION_STREAM_CHARS = 8000;
@@ -319,8 +321,11 @@ function renderPipelineStagesSection(stages?: CliStageSummary): string {
 
 function renderAuditSummaryCards(input: HtmlReportInput): string {
   // 1. Quality Gate & Maintenance Impact
+  const gateUnavailable = !input.score || input.coverage?.deterministicAvailable === false;
   const gateBadge = input.localSkipped
     ? '<span class="badge mono badge-amber">LOCAL SKIPPED</span>'
+    : gateUnavailable
+      ? '<span class="badge mono badge-amber">NOT AVAILABLE</span>'
     : input.gateResult
       ? input.gateResult.passed
         ? '<span class="badge mono badge-green">PASSED</span>'
@@ -329,6 +334,8 @@ function renderAuditSummaryCards(input: HtmlReportInput): string {
 
   const gateRows = input.localSkipped
     ? '<div class="muted">Quality gate &amp; deterministic local score omitted because local detection was skipped.</div>'
+    : gateUnavailable
+      ? '<div class="muted">Quality gate unavailable: no eligible JavaScript/TypeScript AST files were analyzed.</div>'
     : input.gateResult && input.gateResult.checks.length > 0
       ? `<table class="compact-table">
           <thead><tr><th>Check</th><th>Actual</th><th>Limit</th><th>Status</th></tr></thead>
@@ -348,7 +355,7 @@ function renderAuditSummaryCards(input: HtmlReportInput): string {
       : '<div class="muted">No quality gate thresholds triggered.</div>';
 
   const maintHtml =
-    !input.localSkipped && input.maintenanceImpact
+    !input.localSkipped && !gateUnavailable && input.maintenanceImpact
       ? `<div class="kv-grid mono">
         <div><span class="muted">Risk</span> <strong>${escapeHtml(input.maintenanceImpact.riskLevel.toUpperCase())}</strong></div>
         <div><span class="muted">Est. Debt</span> <strong>${input.maintenanceImpact.estimatedDebtHours}h</strong></div>
@@ -356,13 +363,17 @@ function renderAuditSummaryCards(input: HtmlReportInput): string {
         <div><span class="muted">New Issues</span> <strong>${input.maintenanceImpact.newIssuesCount}</strong></div>
         ${input.aiAttribution ? `<div><span class="muted">AI Debt Score</span> <strong>${input.aiAttribution.aiDebtScore}/100</strong></div>` : ''}
       </div>`
-      : '';
+      : gateUnavailable && !input.localSkipped
+        ? '<div class="muted">Maintenance estimates unavailable without locally analyzed files.</div>'
+        : '';
 
   // 2. Architecture & Codebase Metrics
   const archViolations = input.metrics.architectureViolationCount ?? 0;
   const metricsHtml = input.localSkipped
     ? '<div class="muted">AST complexity &amp; clone metrics unavailable when local detection is skipped.</div>'
-    : `
+    : gateUnavailable
+      ? '<div class="muted">AST complexity &amp; clone metrics unavailable: no eligible JavaScript/TypeScript files were analyzed.</div>'
+      : `
     <div class="kv-grid mono">
       <div><span class="muted">Arch Violations</span> <strong>${archViolations}</strong></div>
       <div><span class="muted">Clones</span> <strong>${input.metrics.duplicateBlockCount}</strong></div>
@@ -425,7 +436,7 @@ function renderAuditSummaryCards(input: HtmlReportInput): string {
         ${gateRows}
       </section>
       <section class="card">
-        <h2><span>Architecture &amp; Complexity</span><span class="badge mono">${input.localSkipped ? 'SKIPPED' : `${input.metrics.codeLines} LOC`}</span></h2>
+        <h2><span>Architecture &amp; Complexity</span><span class="badge mono">${input.localSkipped ? 'SKIPPED' : gateUnavailable ? 'UNAVAILABLE' : `${input.metrics.codeLines} LOC`}</span></h2>
         ${metricsHtml}
       </section>
       <section class="card">
@@ -433,6 +444,25 @@ function renderAuditSummaryCards(input: HtmlReportInput): string {
         ${aiBody}
       </section>
     </div>`;
+}
+
+function renderCoverageSection(coverage?: ScanCoverage): string {
+  if (!coverage) return '';
+  const rows = coverage.files.slice(0, 100).map((file) => `
+    <tr>
+      <td class="mono">${escapeHtml(file.file)}</td>
+      <td>${escapeHtml(file.localStatus)}</td>
+      <td>${escapeHtml(file.aiStatus)}</td>
+    </tr>`).join('');
+  return `<section class="card">
+    <h2>Language Coverage</h2>
+    <p class="muted mono">Discovered ${coverage.discoveredFiles} · Local: ${coverage.locallyAnalyzedFiles} analyzed, ${coverage.localUnsupportedFiles} unsupported, ${coverage.localSkippedFiles} skipped, ${coverage.localFailedFiles} failed · AI: ${coverage.aiAnalyzedFiles} analyzed, ${coverage.aiEligibleFiles} eligible, ${coverage.aiUnsupportedFiles} unsupported, ${coverage.aiSkippedFiles} skipped, ${coverage.aiNotRequestedFiles} not requested, ${coverage.aiFailedFiles} failed · Discovery ignored ${coverage.discoveryIgnoredFiles}</p>
+    <div class="table-wrap"><table class="compact-table">
+      <thead><tr><th>File</th><th>Deterministic</th><th>AI</th></tr></thead>
+      <tbody>${rows}</tbody>
+    </table></div>
+    ${coverage.files.length > 100 ? `<p class="muted">Showing first 100 of ${coverage.files.length} files; JSON report contains the full list.</p>` : ''}
+  </section>`;
 }
 
 function renderFindingCard(
@@ -943,7 +973,9 @@ export function generateHtmlReport(input: HtmlReportInput): string {
     groupHybridFindings(input.issues, input.ai?.findings ?? [], {
       targetPath: input.targetPath,
     });
-  const scoreTheme = getScoreTheme(input.score.slopIndex);
+  const scoreTheme = input.score
+    ? getScoreTheme(input.score.slopIndex)
+    : { textClass: 'score-good', badgeClass: 'badge-amber' };
   const sourceCache = new Map<string, readonly string[] | null>();
 
   const aiMs = input.aiDurationMs ?? input.ai?.durationMs ?? 0;
@@ -1139,8 +1171,11 @@ export function generateHtmlReport(input: HtmlReportInput): string {
             input.localSkipped
               ? `<span class="score-value mono muted">N/A</span>
                  <span class="badge mono badge-amber">Local Detection Skipped</span>`
-              : `<span class="score-value mono ${scoreTheme.textClass}">${input.score.slopIndex}/100</span>
-                 <span class="badge mono ${scoreTheme.badgeClass}">Grade ${escapeHtml(input.score.grade)}</span>`
+              : input.score
+                ? `<span class="score-value mono ${scoreTheme.textClass}">${input.score.slopIndex}/100</span>
+                   <span class="badge mono ${scoreTheme.badgeClass}">Grade ${escapeHtml(input.score.grade)}</span>`
+                : `<span class="score-value mono muted">N/A</span>
+                   <span class="badge mono badge-amber">No Eligible AST Files</span>`
           }
           <span class="muted mono">${input.totalFiles} file(s) · ${compileMs > 0 ? `Compile: ${compileMs}ms · ` : ''}Local: ${input.localSkipped ? 'Skipped' : `${localMs}ms`} · AI: ${aiMs}ms · Total: ${totalMs}ms</span>
         </div>
@@ -1154,6 +1189,7 @@ export function generateHtmlReport(input: HtmlReportInput): string {
     </section>
 
     ${renderPipelineStagesSection(input.stages)}
+    ${renderCoverageSection(input.coverage)}
 
     <section class="grid-4">
       <div class="stat-card"><div class="stat-label mono">Unique Findings</div><div class="stat-value mono">${grouped.totalUniqueCount}</div></div>

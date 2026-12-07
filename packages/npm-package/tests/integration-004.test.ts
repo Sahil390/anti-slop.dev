@@ -153,7 +153,7 @@ describe('INTEGRATION-004: automatic hybrid scanning and visual reporting', () =
     globalThis.fetch = (async () => {
       return new Response(
         JSON.stringify({
-          error: { code: 400, message: 'API_KEY_INVALID' },
+          error: { code: 400, message: 'API_KEY_INVALID for AIzaHybridKey123' },
         }),
         { status: 400, headers: { 'content-type': 'application/json' } }
       );
@@ -164,6 +164,8 @@ describe('INTEGRATION-004: automatic hybrid scanning and visual reporting', () =
       concurrency: 1,
     });
     expect(fallbackScan.aiFallbackWarning).toMatch(/offline AST results/i);
+    expect(fallbackScan.aiFallbackWarning).not.toContain('AIzaHybridKey123');
+    expect(fallbackScan.result.ai?.errors.some((entry) => entry.error.includes('AIzaHybridKey123'))).toBe(false);
     expect(fallbackScan.result.issues.some((i) => i.ruleId === 'LOGIC-002')).toBe(true);
     expect(fallbackScan.result.score.slopIndex).toBe(first.result.score.slopIndex);
 

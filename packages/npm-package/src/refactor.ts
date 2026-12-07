@@ -11,6 +11,7 @@ import {
 } from './ai';
 import { loadProjectConfig } from './config/loader';
 import { runCodeValidation } from './validation';
+import { supportsDeterministicAst } from './ast/parser';
 
 export interface RefactorOptions {
   readonly consent?: boolean;
@@ -197,6 +198,11 @@ export async function runVerifiedRefactor(
   if (!fs.existsSync(resolved) || !fs.statSync(resolved).isFile()) {
     throw new Error(`Refactor target must be one existing file: ${resolved}`);
   }
+  if (!supportsDeterministicAst(resolved)) {
+    throw new Error(
+      'Verified AI refactoring currently requires a JavaScript/TypeScript file (.js, .jsx, .mjs, .cjs, .ts, .tsx, .mts, .cts); AI refactoring for other languages is not supported.'
+    );
+  }
 
   const original = fs.readFileSync(resolved, 'utf-8');
   const fileName = path.basename(resolved);
@@ -206,6 +212,9 @@ export async function runVerifiedRefactor(
   });
   if (before.parseError) {
     throw new Error(`Original file is not valid syntax: ${before.parseError}`);
+  }
+  if (!before.score) {
+    throw new Error('Deterministic baseline is unavailable for this source file.');
   }
 
   const issueItems = before.issues.map(
@@ -261,6 +270,9 @@ export async function runVerifiedRefactor(
     });
     if (after.parseError) {
       throw new Error(`Model output has invalid syntax: ${after.parseError}`);
+    }
+    if (!after.score) {
+      throw new Error('Refactor rejected: deterministic verification is unavailable for the model output.');
     }
 
     if (JSON.stringify(publicExports(original)) !== JSON.stringify(publicExports(parsed.refactoredCode))) {

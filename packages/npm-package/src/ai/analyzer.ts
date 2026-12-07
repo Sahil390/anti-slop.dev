@@ -16,6 +16,9 @@ import {
   configureCliVscodeRuntime,
   createCliExtensionContext,
 } from './vscode-adapter';
+import { redactCredentials } from '../reporter/hybrid';
+import { AI_ANALYZABLE_EXTENSIONS } from '../discovery/file-types';
+import { resolveRuleLanguage } from '../knowledge/eligibility';
 
 export const DEFAULT_AI_MAX_HOTSPOTS = 5;
 export const HOTSPOT_SLOP_INDEX_THRESHOLD = 20;
@@ -96,6 +99,8 @@ export interface RunAiHotspotAnalysisOptions {
   readonly deep?: boolean;
   /** True when local detection stage was skipped, enabling AI-only selection without local hotspots. */
   readonly localSkipped?: boolean;
+  /** True when local detection ran but no JS/TS AST candidates were available. */
+  readonly localAnalysisUnavailable?: boolean;
   readonly pacingMs?: number;
   readonly logger?: (message: string) => void;
   readonly onProgress?: (event: AiProgressEvent) => void;
@@ -197,7 +202,11 @@ export function selectHybridAiTargets(
   localScore: SlopScoreBreakdown,
   maxFiles: number = DEFAULT_AI_MAX_HOTSPOTS,
   maxCleanFiles: number = 0,
-  modeOpts?: { readonly deep?: boolean; readonly localSkipped?: boolean }
+  modeOpts?: {
+    readonly deep?: boolean;
+    readonly localSkipped?: boolean;
+    readonly localAnalysisUnavailable?: boolean;
+  }
 ): { targets: SelectedHotspot[]; hotspotPaths: string[]; cleanPaths: string[] } {
   const limit =
     typeof maxFiles === 'number' && Number.isFinite(maxFiles) && maxFiles > 0
@@ -242,6 +251,18 @@ export function selectHybridAiTargets(
     };
   }
 
+  if (modeOpts?.localAnalysisUnavailable) {
+    const bounded = [...discoveredFiles]
+      .sort((a, b) => a.relativePath.localeCompare(b.relativePath))
+      .slice(0, limit)
+      .map((file) => ({ file, localIssueCount: 0 }));
+    return {
+      targets: bounded,
+      hotspotPaths: [],
+      cleanPaths: bounded.map((file) => file.file.relativePath),
+    };
+  }
+
   if (cleanLimit === 0) {
     const hotspots = selectAiHotspots(discoveredFiles, localIssues, localScore, limit);
     return {
@@ -260,7 +281,12 @@ export function selectHybridAiTargets(
   const hotspotRelSet = new Set(allHotspots.map((h) => normalizePath(h.file.relativePath)));
   const cleanCandidates = discoveredFiles
     .filter((f) => !hotspotRelSet.has(normalizePath(f.relativePath)))
-    .sort((a, b) => a.relativePath.localeCompare(b.relativePath));
+    .sort((a, b) => {
+      const localSupportOrder =
+        Number(resolveRuleLanguage(a.relativePath) !== null) -
+        Number(resolveRuleLanguage(b.relativePath) !== null);
+      return localSupportOrder || a.relativePath.localeCompare(b.relativePath);
+    });
 
   const cleanBudget =
     cleanCandidates.length > 0
@@ -376,12 +402,35 @@ function resolveSkillSelection(
   };
 }
 
-function isQuotaOrAuthAbortError(message: string): boolean {
-  return (
-    /(?:429|RESOURCE_EXHAUSTED|quota|rate limit|Failed to generate content after retries|API_KEY_INVALID|Invalid Gemini API key|Authentication error \(401\))/i.test(
-      message
-    )
-  );
+type AiRequestFailureCategory =
+  | 'quota'
+  | 'authentication'
+  | 'model_unavailable'
+  | 'service_unavailable'
+  | 'timeout'
+  | 'network'
+  | 'other';
+
+function classifyAiRequestFailure(message: string): AiRequestFailureCategory {
+  if (/(?:429|RESOURCE_EXHAUSTED|quota exhausted|rate limit)/i.test(message)) {
+    return 'quota';
+  }
+  if (/(?:API_KEY_INVALID|INVALID_ARGUMENT|key \(invalid, revoked|401|403|PERMISSION_DENIED)/i.test(message)) {
+    return 'authentication';
+  }
+  if (/(?:models unavailable|model unavailable|404|NOT_FOUND)/i.test(message)) {
+    return 'model_unavailable';
+  }
+  if (/(?:temporarily unavailable|503|UNAVAILABLE)/i.test(message)) {
+    return 'service_unavailable';
+  }
+  if (/(?:timed out|timeout|deadline|AbortError|ABORT_ERR)/i.test(message)) {
+    return 'timeout';
+  }
+  if (/(?:network request failed|fetch failed|ECONN|ENOTFOUND|EAI_AGAIN|socket|connection reset|TLS)/i.test(message)) {
+    return 'network';
+  }
+  return 'other';
 }
 
 /**
@@ -404,10 +453,15 @@ export async function runAiHotspotAnalysis(
   let totalSelected = 0;
 
   const forwardRetryOrLog = (msg: string) => {
-    options.logger?.(msg);
-    if (lastRetryNotice === msg) return;
-    lastRetryNotice = msg;
-    const fallbackMatch = msg.match(/Switching to ([^\s]+) pool/i);
+    const safeMessage = redactCredentials(msg, [
+      options.apiKey,
+      process.env.GEMINI_API_KEY,
+      process.env.GOOGLE_API_KEY,
+    ]);
+    options.logger?.(safeMessage);
+    if (lastRetryNotice === safeMessage) return;
+    lastRetryNotice = safeMessage;
+    const fallbackMatch = safeMessage.match(/Switching to ([^\s]+) pool/i);
     if (fallbackMatch?.[1]) {
       pendingFallbackModel = fallbackMatch[1];
     }
@@ -416,7 +470,7 @@ export async function runAiHotspotAnalysis(
       file: currentFile,
       completed: currentCompleted,
       total: totalSelected,
-      message: msg,
+      message: safeMessage,
       elapsedMs: Math.round(performance.now() - start),
     });
   };
@@ -432,7 +486,7 @@ export async function runAiHotspotAnalysis(
   const initialized = await geminiService.ensureInitialized();
   if (!initialized) {
     throw new Error(
-      'Gemini API key is not configured. Set GEMINI_API_KEY or GOOGLE_API_KEY (or pass aiApiKey) before running --ai.'
+      'Gemini API key is not configured. Run "antislop config set-key" or set GEMINI_API_KEY for CI. Create a key at https://aistudio.google.com/app/apikey.'
     );
   }
 
@@ -448,16 +502,20 @@ export async function runAiHotspotAnalysis(
 
   const deep = Boolean(options.deep);
   const localSkipped = Boolean(options.localSkipped);
+  const localAnalysisUnavailable = Boolean(options.localAnalysisUnavailable);
+  const aiEligibleFiles = options.discoveredFiles.filter((file) =>
+    AI_ANALYZABLE_EXTENSIONS.has(file.extension.toLowerCase())
+  );
   const { targets: hotspots, hotspotPaths, cleanPaths } = selectHybridAiTargets(
-    options.discoveredFiles,
+    aiEligibleFiles,
     options.localIssues,
     options.localScore,
     options.maxFiles,
     options.maxCleanFiles ?? 0,
-    { deep, localSkipped }
+    { deep, localSkipped, localAnalysisUnavailable }
   );
 
-  const totalEligibleFiles = options.discoveredFiles.length;
+  const totalEligibleFiles = aiEligibleFiles.length;
   totalSelected = hotspots.length;
   const analyzedFiles: AiHotspotFileReport[] = [];
   const allFindings: AiSkillFinding[] = [];
@@ -510,7 +568,11 @@ export async function runAiHotspotAnalysis(
       code = fs.readFileSync(hotspot.file.absolutePath, 'utf-8');
     } catch (err) {
       failedFiles += 1;
-      const errMsg = err instanceof Error ? err.message : String(err);
+      const errMsg = redactCredentials(err instanceof Error ? err.message : String(err), [
+        options.apiKey,
+        process.env.GEMINI_API_KEY,
+        process.env.GOOGLE_API_KEY,
+      ]);
       errors.push({ file: relPath, error: errMsg });
       options.onProgress?.({
         phase: 'file',
@@ -643,13 +705,28 @@ export async function runAiHotspotAnalysis(
         elapsedMs: Math.round(performance.now() - start),
       });
 
-      if (!isQuotaOrAuthAbortError(errMsg)) {
+      const failureCategory = classifyAiRequestFailure(errMsg);
+      if (
+        failureCategory === 'quota' ||
+        failureCategory === 'authentication' ||
+        failureCategory === 'model_unavailable' ||
+        failureCategory === 'service_unavailable'
+      ) {
+        stoppedReason = stoppedReason || errMsg;
+      } else {
         unexpectedPartial = true;
         stoppedReason = stoppedReason || errMsg;
       }
-      if (isQuotaOrAuthAbortError(errMsg)) {
+      if (failureCategory === 'quota') {
         quotaExhausted = true;
         stoppedReason = errMsg;
+        break;
+      }
+      if (
+        failureCategory === 'authentication' ||
+        failureCategory === 'model_unavailable' ||
+        failureCategory === 'service_unavailable'
+      ) {
         break;
       }
     }
@@ -691,8 +768,9 @@ export async function runAiHotspotAnalysis(
       coveragePercent,
       deep,
       localBypassed: localSkipped,
-      ...(quotaExhausted ? { quotaExhausted, stoppedReason } : {}),
-      ...(unexpectedPartial ? { unexpectedPartial, stoppedReason } : {}),
+      ...(quotaExhausted ? { quotaExhausted } : {}),
+      ...(stoppedReason ? { stoppedReason } : {}),
+      ...(unexpectedPartial ? { unexpectedPartial } : {}),
     },
     durationMs,
   };

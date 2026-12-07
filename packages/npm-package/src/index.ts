@@ -43,6 +43,7 @@ export * from './analysis/architecture';
 export * from './analysis/git-diff';
 export * from './analysis/gate';
 export * from './analysis/metrics';
+export * from './analysis/coverage';
 export * from './fixer/autofix';
 export { renderTerminalReport } from './reporter/terminal';
 export { generateMarkdownReport, writeMarkdownReport } from './reporter/markdown';
@@ -76,7 +77,7 @@ export interface SingleFileAnalysisResult {
   issues: SlopIssue[];
   fileMetrics: FileMetrics;
   metrics: CodebaseMetrics;
-  score: SlopScoreBreakdown;
+  score: SlopScoreBreakdown | null;
   fingerprints: FunctionFingerprint[];
   parseError?: string;
 }
@@ -137,7 +138,7 @@ export function analyzeSource(
       issues: [],
       fileMetrics: emptyFileMetrics,
       metrics: emptyMetrics,
-      score: computeSlopScore([], emptyMetrics, 1),
+      score: null,
       fingerprints: [],
       parseError: parseResult.error,
     };

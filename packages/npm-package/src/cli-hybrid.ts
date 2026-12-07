@@ -6,12 +6,12 @@ import type {
   CodebaseMetrics,
   MaintenanceImpact,
   OutputFormat,
-  QualityGateResult,
-  SlopScoreBreakdown,
 } from '@anti-slop/shared';
 import type { ShadowScanOptions, PipelineResult } from './orchestrator';
 import { runScanPipeline } from './orchestrator';
 import { discoverFiles } from './discovery';
+import { cliFileTypeRegistry } from './discovery/file-types';
+import { buildScanCoverage, createEmptySlopScore } from './analysis/coverage';
 import { loadProjectConfig } from './config/loader';
 import {
   readPersistentAiConsent,
@@ -24,7 +24,11 @@ import {
   type AiScanReport,
 } from './ai';
 import { resolveValidationCommands, runCodeValidation } from './validation';
-import type { CliStageSummary, StageStatusEntry } from './reporter/hybrid';
+import {
+  redactCredentials,
+  type CliStageSummary,
+  type StageStatusEntry,
+} from './reporter/hybrid';
 import { logger } from './utils/logger';
 
 export type PipelineStageName = 'compile' | 'local' | 'ai';
@@ -152,20 +156,6 @@ function buildEmptyLocalBaseline(
     fixableIssueCount: 0,
     architectureViolationCount: 0,
   };
-  const emptyScore: SlopScoreBreakdown = {
-    slopIndex: 0,
-    grade: 'A',
-    penalties: {
-      artifact: 0,
-      logic: 0,
-      security: 0,
-      tailwind: 0,
-      component: 0,
-      clones: 0,
-      complexity: 0,
-      architecture: 0,
-    },
-  };
   const emptyAttribution: AiDebtAttribution = {
     aiAttributedCommits: [],
     aiDebtScore: 0,
@@ -184,20 +174,22 @@ function buildEmptyLocalBaseline(
     annualMaintenanceHours: 0,
     riskLevel: 'low',
   };
-  const emptyGate: QualityGateResult = { passed: true, checks: [] };
-
   return {
     discovery,
+    coverage: buildScanCoverage(discovery.files, [], {
+      localSkipped: true,
+      discoveryIgnoredFiles: discovery.ignoredCount,
+    }),
     batchResults: [],
     issues: [],
     totalProcessedFiles: discovery.totalCount,
     totalDurationMs: durationMs,
     metrics: emptyMetrics,
-    score: emptyScore,
+    score: null,
     projectConfig,
     aiAttribution: emptyAttribution,
     maintenanceImpact: emptyImpact,
-    gateResult: emptyGate,
+    gateResult: null,
     diffScoped: false,
     ...(validation ? { validation } : {}),
   };
@@ -391,14 +383,17 @@ export async function executeCliHybridScan(
 
   if (localSkipped) {
     const discoveryStart = performance.now();
-    const discovery = await discoverFiles({
-      ...options,
-      format: options.format === 'html' ? 'terminal' : options.format,
-      ignorePatterns: [
-        ...(projectConfig.ignore ?? []),
-        ...(options.ignorePatterns ?? []),
-      ],
-    });
+    const discovery = await discoverFiles(
+      {
+        ...options,
+        format: options.format === 'html' ? 'terminal' : options.format,
+        ignorePatterns: [
+          ...(projectConfig.ignore ?? []),
+          ...(options.ignorePatterns ?? []),
+        ],
+      },
+      cliFileTypeRegistry
+    );
     const discoveryMs = Math.round(performance.now() - discoveryStart);
     baseResult = buildEmptyLocalBaseline(
       discovery,
@@ -450,7 +445,14 @@ export async function executeCliHybridScan(
   if (skipStages.has('ai')) {
     writeLiveProgress(showProgress, '[3/3 ai] Skipped via --skip ai');
     return {
-      result: baseResult,
+      result: {
+        ...baseResult,
+        coverage: buildScanCoverage(baseResult.discovery.files, baseResult.batchResults, {
+          localSkipped,
+          aiSkipped: true,
+          discoveryIgnoredFiles: baseResult.discovery.ignoredCount,
+        }),
+      },
       localSkipped,
       stages: {
         compile: compileStage,
@@ -470,7 +472,14 @@ export async function executeCliHybridScan(
       writeLiveProgress(showProgress, `[3/3 ai] Skipped (${detail})`);
     }
     return {
-      result: baseResult,
+      result: {
+        ...baseResult,
+        coverage: buildScanCoverage(baseResult.discovery.files, baseResult.batchResults, {
+          localSkipped,
+          aiSkipped: true,
+          discoveryIgnoredFiles: baseResult.discovery.ignoredCount,
+        }),
+      },
       localSkipped,
       stages: {
         compile: compileStage,
@@ -508,7 +517,7 @@ export async function executeCliHybridScan(
       ? {
           status: 'not_configured',
           durationMs: 0,
-          detail: 'Gemini API key not configured (set GEMINI_API_KEY or GOOGLE_API_KEY)',
+          detail: 'Gemini API key not configured (run antislop config set-key or set GEMINI_API_KEY for CI)',
         }
       : {
           status: 'not_authorized',
@@ -517,7 +526,14 @@ export async function executeCliHybridScan(
         };
     writeLiveProgress(showProgress, `[3/3 ai] ${aiStage.status === 'not_configured' ? 'Not configured' : 'Not authorized'} (${aiStage.detail})`);
     return {
-      result: baseResult,
+      result: {
+        ...baseResult,
+        coverage: buildScanCoverage(baseResult.discovery.files, baseResult.batchResults, {
+          localSkipped,
+          aiSkipped: true,
+          discoveryIgnoredFiles: baseResult.discovery.ignoredCount,
+        }),
+      },
       localSkipped,
       stages: {
         compile: compileStage,
@@ -529,7 +545,7 @@ export async function executeCliHybridScan(
 
   if (explicitAiRequested && !keyPresent) {
     throw new Error(
-      'Gemini API key is not configured. Set GEMINI_API_KEY or GOOGLE_API_KEY before running --ai.'
+      'Gemini API key is not configured. Run "antislop config set-key" or set GEMINI_API_KEY for CI. Create a key at https://aistudio.google.com/app/apikey.'
     );
   }
 
@@ -580,12 +596,13 @@ export async function executeCliHybridScan(
   };
 
   let aiReport: AiScanReport;
+  const aiStageStart = performance.now();
   try {
     aiReport = await runAiHotspotAnalysis({
       consent: effectiveConsent,
       discoveredFiles: baseResult.discovery.files,
       localIssues: baseResult.issues,
-      localScore: baseResult.score,
+      localScore: baseResult.score ?? createEmptySlopScore(),
       skills: options.aiSkills,
       category: options.aiCategory,
       model: options.aiModel,
@@ -594,17 +611,29 @@ export async function executeCliHybridScan(
       maxCleanFiles,
       deep: Boolean(options.deep),
       localSkipped,
+      localAnalysisUnavailable: !baseResult.coverage.deterministicAvailable,
       onProgress: handleAiProgress,
       logger: options.verbose ? (msg) => logger.warn(msg) : undefined,
     });
   } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : String(err);
+    const msg = redactCredentials(err instanceof Error ? err.message : String(err), [
+      options.aiApiKey,
+      process.env.GEMINI_API_KEY,
+      process.env.GOOGLE_API_KEY,
+    ]);
     if (explicitAiRequested && /^Unknown AI (?:skill|skill category)/i.test(msg)) {
       throw err;
     }
     writeLiveProgress(showProgress, `[3/3 ai] Failed (${msg})`);
     return {
-      result: baseResult,
+      result: {
+        ...baseResult,
+        coverage: buildScanCoverage(baseResult.discovery.files, baseResult.batchResults, {
+          localSkipped,
+          aiFailed: true,
+          discoveryIgnoredFiles: baseResult.discovery.ignoredCount,
+        }),
+      },
       aiFallbackWarning: `Gemini AI unavailable (${msg}); continuing with offline AST results.`,
       localSkipped,
       stages: {
@@ -612,7 +641,7 @@ export async function executeCliHybridScan(
         local: localStage,
         ai: {
           status: 'failed',
-          durationMs: 0,
+          durationMs: Math.round(performance.now() - aiStageStart),
           detail: msg,
         },
       },
@@ -671,11 +700,18 @@ export async function executeCliHybridScan(
       ? `Gemini AI failed for all inspected files (${aiReport.errors[0].error}); ${localSkipped ? 'showing AI failure summary.' : 'showing offline AST results.'}`
       : cov.quotaExhausted
         ? `Gemini AI quota/rate-limit hit (${cov.successfulFiles}/${cov.selectedFiles} analyzed); preserving partial AI findings.`
+        : cov.stoppedReason && cov.successfulFiles > 0
+          ? `Gemini AI stopped after ${cov.successfulFiles}/${cov.selectedFiles} files: ${cov.stoppedReason}; preserving partial AI findings and local results.`
         : undefined;
 
   return {
     result: {
       ...baseResult,
+      coverage: buildScanCoverage(baseResult.discovery.files, baseResult.batchResults, {
+        localSkipped,
+        aiReport,
+        discoveryIgnoredFiles: baseResult.discovery.ignoredCount,
+      }),
       ai: aiReport,
     },
     ...(aiFallbackWarning ? { aiFallbackWarning } : {}),

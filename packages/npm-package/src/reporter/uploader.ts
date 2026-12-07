@@ -331,6 +331,10 @@ export async function uploadPipelineResult(
   const localMs = opts.localSkipped ? 0 : result.totalDurationMs;
   const aiMs = result.ai?.durationMs ?? 0;
   const totalDurationMs = compileMs + localMs + aiMs;
+  const score = result.score;
+  const gateResult = result.gateResult;
+  const deterministicAvailable =
+    result.coverage.deterministicAvailable && score !== null && gateResult !== null;
 
   const uploaded = await uploadScanToDashboard({
     targetPath,
@@ -340,40 +344,50 @@ export async function uploadPipelineResult(
     issues: uploadIssues,
     totalFiles: result.totalProcessedFiles,
     durationMs: totalDurationMs,
-    ...(opts.localSkipped
-      ? {}
-      : { vibeScore: Number((result.score.slopIndex / 100).toFixed(4)) }),
-    metadata: opts.localSkipped
-      ? {
-          localSkipped: true,
-          ...(opts.stages ? { stages: opts.stages } : {}),
-          ...(result.ai
-            ? {
-                aiFindingsCount: result.ai.findings.length,
-                aiCoverage: result.ai.coverage,
-              }
-            : {}),
-          ...(opts.pr ? { prNumber: opts.pr } : {}),
-        }
-      : {
-          slopIndex: result.score.slopIndex,
-          grade: result.score.grade,
-          gatePassed: result.gateResult.passed,
-          aiDebtScore: result.aiAttribution.aiDebtScore,
-          estimatedDebtHours: result.maintenanceImpact.estimatedDebtHours,
-          annualMaintenanceHours: result.maintenanceImpact.annualMaintenanceHours,
-          architectureViolations: result.metrics.architectureViolationCount ?? 0,
-          newIssuesCount: result.maintenanceImpact.newIssuesCount,
-          fixableCount: result.metrics.fixableIssueCount,
-          ...(opts.stages ? { stages: opts.stages } : {}),
-          ...(result.ai
-            ? {
-                aiFindingsCount: result.ai.findings.length,
-                aiCoverage: result.ai.coverage,
-              }
-            : {}),
-          ...(opts.pr ? { prNumber: opts.pr } : {}),
-        },
+    ...(deterministicAvailable && !opts.localSkipped && score && gateResult
+      ? { vibeScore: Number((score.slopIndex / 100).toFixed(4)) }
+      : {}),
+    metadata: {
+      localSkipped: Boolean(opts.localSkipped),
+      deterministicAnalysis: deterministicAvailable && !opts.localSkipped
+        ? 'available'
+        : 'unavailable',
+      coverage: {
+        discoveredFiles: result.coverage.discoveredFiles,
+        locallyAnalyzedFiles: result.coverage.locallyAnalyzedFiles,
+        localUnsupportedFiles: result.coverage.localUnsupportedFiles,
+        localSkippedFiles: result.coverage.localSkippedFiles,
+        localFailedFiles: result.coverage.localFailedFiles,
+        aiEligibleFiles: result.coverage.aiEligibleFiles,
+        aiAnalyzedFiles: result.coverage.aiAnalyzedFiles,
+        aiUnsupportedFiles: result.coverage.aiUnsupportedFiles,
+        aiSkippedFiles: result.coverage.aiSkippedFiles,
+        aiNotRequestedFiles: result.coverage.aiNotRequestedFiles,
+        aiFailedFiles: result.coverage.aiFailedFiles,
+        discoveryIgnoredFiles: result.coverage.discoveryIgnoredFiles,
+      },
+      ...(deterministicAvailable && !opts.localSkipped && score && gateResult
+        ? {
+            slopIndex: score.slopIndex,
+            grade: score.grade,
+            gatePassed: gateResult.passed,
+            aiDebtScore: result.aiAttribution.aiDebtScore,
+            estimatedDebtHours: result.maintenanceImpact.estimatedDebtHours,
+            annualMaintenanceHours: result.maintenanceImpact.annualMaintenanceHours,
+            architectureViolations: result.metrics.architectureViolationCount ?? 0,
+            newIssuesCount: result.maintenanceImpact.newIssuesCount,
+            fixableCount: result.metrics.fixableIssueCount,
+          }
+        : {}),
+      ...(opts.stages ? { stages: opts.stages } : {}),
+      ...(result.ai
+        ? {
+            aiFindingsCount: result.ai.findings.length,
+            aiCoverage: result.ai.coverage,
+          }
+        : {}),
+      ...(opts.pr ? { prNumber: opts.pr } : {}),
+    },
   });
 
   const cleanBase = dashboardUrl

@@ -393,6 +393,7 @@ export class WorkerPool {
       const fingerprints: import('@anti-slop/shared').FunctionFingerprint[] = [];
       const imports: import('@anti-slop/shared').ExtractedImport[] = [];
       const fileMetrics: import('@anti-slop/shared').FileMetrics[] = [];
+      const localAnalyzedFiles: string[] = [];
       const productionAcc = compiledProductionPack
         ? createShadowBatchAccumulator(compiledProductionPack, productionRuntimeLimits)
         : undefined;
@@ -416,6 +417,7 @@ export class WorkerPool {
           const parseResult = parseSource(source, file.absolutePath);
 
           if (parseResult.ast) {
+            localAnalyzedFiles.push(file.relativePath);
             const lineMap = buildLineMap(source);
             const legacyIssues = executeRules(
               parseResult.ast,
@@ -514,6 +516,7 @@ export class WorkerPool {
         imports,
         fileMetrics,
         errors,
+        localAnalyzedFiles,
         ...(productionAcc ? { productionResult: productionAcc.finalize() } : {}),
         ...(shadowAcc ? { shadowResult: shadowAcc.finalize() } : {}),
       });

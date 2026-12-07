@@ -9,6 +9,7 @@ import type {
 import type { AiScanReport } from '../ai';
 import type { CodeValidationReport } from '../validation';
 import type { ShadowScanReport } from '../workers/shadow-contracts';
+import type { ScanCoverage } from '../analysis/coverage';
 import {
   readCodeSnippetLines,
   type CliStageSummary,
@@ -37,6 +38,7 @@ export interface TerminalRenderOptions {
   readonly localSkipped?: boolean;
   readonly stages?: CliStageSummary;
   readonly aiCoverage?: AiScanReport['coverage'];
+  readonly coverage?: ScanCoverage;
 }
 
 function formatStageStatusTag(entry: StageStatusEntry): string {
@@ -206,21 +208,39 @@ export function renderTerminalReport(
   const sourceCache = new Map<string, readonly string[] | null>();
 
   console.log('');
-  console.log(pc.bold(`Scanned ${totalFiles} files in ${durationMs}ms`));
+  console.log(
+    pc.bold(
+      options?.coverage
+        ? `Scanned ${options.coverage.discoveredFiles} discovered files (${options.coverage.locallyAnalyzedFiles} locally analyzed) in ${durationMs}ms`
+        : `Scanned ${totalFiles} files in ${durationMs}ms`
+    )
+  );
 
   if (options?.localSkipped) {
     console.log(pc.yellow(pc.bold('  Slop Index: N/A (Local detection skipped)')));
+  } else if (options?.coverage && !options.coverage.deterministicAvailable) {
+    console.log(
+      pc.yellow(pc.bold('  Slop Index: N/A (No eligible JavaScript/TypeScript AST files analyzed)'))
+    );
   } else {
     if (score) {
       console.log(`  ${formatGradeBadge(score)}`);
     }
-    if (metrics) {
+    if (metrics && score) {
       console.log(
         pc.dim(
           `  Functions: ${metrics.functionCount} · Avg Complexity: ${metrics.avgCyclomaticComplexity} · Max Depth: ${metrics.maxNestingDepth} · Clones: ${metrics.duplicateBlockCount} · Auto-fixable: ${metrics.fixableIssueCount}`
         )
       );
     }
+  }
+  if (options?.coverage) {
+    const coverage = options.coverage;
+    console.log(
+      pc.dim(
+        `  Coverage: Discovered ${coverage.discoveredFiles} · Local ${coverage.locallyAnalyzedFiles} analyzed, ${coverage.localUnsupportedFiles} unsupported, ${coverage.localSkippedFiles} skipped, ${coverage.localFailedFiles} failed · AI ${coverage.aiAnalyzedFiles} analyzed/${coverage.aiEligibleFiles} eligible, ${coverage.aiUnsupportedFiles} unsupported, ${coverage.aiSkippedFiles} skipped, ${coverage.aiNotRequestedFiles} not requested, ${coverage.aiFailedFiles} failed · Ignored ${coverage.discoveryIgnoredFiles}`
+      )
+    );
   }
   if (options?.stages) {
     const stageRows: Array<[string, StageStatusEntry]> = [
@@ -255,7 +275,15 @@ export function renderTerminalReport(
   if (options?.groupedReport) {
     const grouped = options.groupedReport;
     if (grouped.totalUniqueCount === 0) {
-      if (options.localSkipped || options.aiFallbackWarning) {
+      const uncoveredFiles = options.coverage?.files.filter(
+        (file) => file.localStatus !== 'analyzed' && file.aiStatus !== 'analyzed'
+      ).length ?? 0;
+      if (
+        options.localSkipped ||
+        options.aiFallbackWarning ||
+        !options.coverage?.deterministicAvailable ||
+        uncoveredFiles > 0
+      ) {
         console.log(pc.yellow(pc.bold('• No issues reported across executed stages.')));
       } else {
         console.log(pc.green(pc.bold('✔ No issues found — your code looks clean!')));
@@ -295,8 +323,16 @@ export function renderTerminalReport(
   }
 
   if (issues.length === 0) {
-    if (options?.localSkipped || options?.aiFallbackWarning) {
-      console.log(pc.yellow(pc.bold('• Local detection skipped — no offline issues collected.')));
+    const uncoveredFiles = options?.coverage?.files.filter(
+      (file) => file.localStatus !== 'analyzed' && file.aiStatus !== 'analyzed'
+    ).length ?? 0;
+    if (
+      options?.localSkipped ||
+      options?.aiFallbackWarning ||
+      !options?.coverage?.deterministicAvailable ||
+      uncoveredFiles > 0
+    ) {
+      console.log(pc.yellow(pc.bold('• No issues reported; analysis coverage is incomplete.')));
     } else {
       console.log(pc.green(pc.bold('✔ No issues found — your code looks clean!')));
     }

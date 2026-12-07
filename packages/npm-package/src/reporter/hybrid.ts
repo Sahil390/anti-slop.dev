@@ -25,6 +25,10 @@ export interface CliStageSummary {
   readonly ai: StageStatusEntry;
 }
 
+export function sumCliStageDurations(stages: CliStageSummary): number {
+  return stages.compile.durationMs + stages.local.durationMs + stages.ai.durationMs;
+}
+
 export interface HybridAiNote {
   readonly skillName: string;
   readonly skillCategory: string;
@@ -699,8 +703,11 @@ export const AI_COPY_PRESERVATION_INSTRUCTIONS =
 /**
  * Redact common token/key/credential substrings before exporting diagnostic text for AI.
  */
-export function redactCredentials(text: string): string {
-  return String(text)
+export function redactCredentials(
+  text: string,
+  knownCredentials: readonly (string | undefined)[] = []
+): string {
+  let redacted = String(text)
     .replace(
       /\b(?:AIza[0-9A-Za-z_-]{10,}|as_live_[0-9A-Za-z_-]+|ghp_[0-9A-Za-z]+|sk-[0-9A-Za-z_-]{12,}|sb_(?:publishable|secret)_[0-9A-Za-z_-]+)\b/g,
       '[REDACTED_KEY]'
@@ -714,6 +721,12 @@ export function redactCredentials(text: string): string {
       /(\b[A-Za-z0-9_]*(?:API_?KEY|TOKEN|SECRET|PASSWORD)\b\s*[=:]\s*)(["']?)[^\s"';,]+\2/gi,
       '$1[REDACTED]'
     );
+  for (const credential of knownCredentials) {
+    if (credential && credential.length >= 8) {
+      redacted = redacted.split(credential).join('[REDACTED_KEY]');
+    }
+  }
+  return redacted;
 }
 
 /**

@@ -64,6 +64,7 @@ export interface ShadowBatchResult {
 }
 
 export interface LocalWorkerBatchResult extends WorkerBatchResult {
+  localAnalyzedFiles?: string[];
   productionResult?: ShadowBatchResult;
   shadowResult?: ShadowBatchResult;
 }

@@ -57,6 +57,7 @@ parentPort.on('message', async (message: LocalWorkerInboundMessage) => {
     const fingerprints: FunctionFingerprint[] = [];
     const imports: ExtractedImport[] = [];
     const fileMetrics: FileMetrics[] = [];
+    const localAnalyzedFiles: string[] = [];
     const errors: Array<{ file: string; message: string }> = [];
     const productionAcc = compiledProductionPack
       ? createShadowBatchAccumulator(compiledProductionPack, productionRuntimeLimits)
@@ -81,6 +82,7 @@ parentPort.on('message', async (message: LocalWorkerInboundMessage) => {
           const parseResult = parseSource(source, file.absolutePath);
 
           if (parseResult.ast) {
+            localAnalyzedFiles.push(file.relativePath);
             const lineMap = buildLineMap(source);
             const legacyIssues = executeRules(
               parseResult.ast,
@@ -181,6 +183,7 @@ parentPort.on('message', async (message: LocalWorkerInboundMessage) => {
         imports,
         fileMetrics,
         errors,
+        localAnalyzedFiles,
         ...(productionAcc ? { productionResult: productionAcc.finalize() } : {}),
         ...(shadowAcc ? { shadowResult: shadowAcc.finalize() } : {}),
       };

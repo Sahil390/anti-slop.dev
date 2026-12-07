@@ -157,6 +157,86 @@ function main() {
     }
     return source.slice(0, first) + after + source.slice(first + before.length);
   }
+  function replaceMethod(source, start, end, replacement, label) {
+    const first = source.indexOf(start);
+    if (first < 0 || source.indexOf(start, first + start.length) >= 0) {
+      throw new Error(`Unable to patch Gemini ${label}: missing or ambiguous start anchor.`);
+    }
+    const last = source.indexOf(end, first + start.length);
+    if (last < 0 || source.indexOf(end, last + end.length) >= 0) {
+      throw new Error(`Unable to patch Gemini ${label}: missing or ambiguous end anchor.`);
+    }
+    return source.slice(0, first) + replacement + source.slice(last);
+  }
+
+  geminiClientJs = replaceMethod(
+    geminiClientJs,
+    '    async validateApiKey(keyToTest) {',
+    '    async ensureInitialized() {',
+    `    async validateApiKey(keyToTest, requestTimeoutMs = 60000) {
+        let key = keyToTest ? (0, exports.cleanApiKey)(keyToTest) : undefined;
+        if (!key) {
+            const configured = await this.getApiKey();
+            key = configured.key;
+        }
+        if (!key) {
+            return { valid: false, error: 'No Gemini API key configured. Run "antislop config set-key".' };
+        }
+        const client = new genai_1.GoogleGenAI({ apiKey: key });
+        const modelsToTry = (0, models_1.getFallbackModelChain)(this.activeModelName);
+        const timeout = Number.isFinite(requestTimeoutMs) && requestTimeoutMs > 0 ? requestTimeoutMs : 60000;
+        let sawModelUnavailable = false;
+        let sawServiceUnavailable = false;
+        for (const candidateModel of modelsToTry) {
+            try {
+                const response = await client.models.generateContent({
+                    model: candidateModel,
+                    contents: 'Respond with OK',
+                    config: { httpOptions: { timeout } },
+                });
+                if (response.text || response.candidates?.length) {
+                    this.activeModelName = candidateModel;
+                    return { valid: true };
+                }
+                return { valid: false, error: 'Gemini returned an empty validation response; the saved key was not changed.' };
+            }
+            catch (err) {
+                const message = err?.message || String(err);
+                const status = Number(err?.status ?? err?.code);
+                if (status === 401 || status === 403 || /API_KEY_INVALID|INVALID_ARGUMENT|PERMISSION_DENIED|ACCESS_TOKEN_TYPE_UNSUPPORTED/i.test(message)) {
+                    return { valid: false, error: 'Gemini rejected this key as invalid, revoked, or unauthorized. Check the key in Google AI Studio; the saved key was not changed.' };
+                }
+                if (status === 429 || /429|RESOURCE_EXHAUSTED|quota|rate limit/i.test(message)) {
+                    return { valid: true, error: 'Gemini quota is exhausted (429). The API accepted this key, but validation could not complete until quota is available.' };
+                }
+                if (/AbortError|aborted|TimeoutError|timed? out|timeout|ABORT_ERR/i.test(message) || err?.name === 'AbortError' || err?.name === 'TimeoutError') {
+                    return { valid: false, error: 'Gemini API key validation timed out. Check your connection and retry; the saved key was not changed.' };
+                }
+                if (/fetch failed|network|ECONN|ENOTFOUND|EAI_AGAIN|socket|connection reset|TLS/i.test(message)) {
+                    return { valid: false, error: 'Gemini API key validation failed because the network request could not complete. Check your connection and retry; the saved key was not changed.' };
+                }
+                if (status === 404 || /(?:404|NOT_FOUND)/i.test(message)) {
+                    sawModelUnavailable = true;
+                    continue;
+                }
+                if (status >= 500 || /503|UNAVAILABLE|high demand/i.test(message)) {
+                    sawServiceUnavailable = true;
+                    continue;
+                }
+                return { valid: false, error: 'Gemini API key validation failed unexpectedly. The saved key was not changed.' };
+            }
+        }
+        if (sawServiceUnavailable) {
+            return { valid: false, error: 'Gemini is temporarily unavailable (5xx). Retry validation later; the saved key was not changed.' };
+        }
+        if (sawModelUnavailable) {
+            return { valid: false, error: 'All configured Gemini models are unavailable (404). The saved key was not changed.' };
+        }
+        return { valid: false, error: 'Gemini API key validation could not complete. The saved key was not changed.' };
+    }
+`,
+    'API key validation'
+  );
 
   geminiClientJs = replaceRequiredOnce(
     geminiClientJs,
@@ -189,10 +269,70 @@ function main() {
     '                this.activeModelName = currentModel;\n                return (response.text ||',
     'successful response'
   );
+  geminiClientJs = replaceRequiredOnce(
+    geminiClientJs,
+    '            const useJson = Boolean(opts.jsonMode && caps?.structuredJson !== false);\n            try {',
+    '            const useJson = Boolean(opts.jsonMode && caps?.structuredJson !== false);\n            const requestStartedAt = Date.now();\n            try {',
+    'request start time'
+  );
   geminiClientJs = replaceRequiredOnce(geminiClientJs,
-    '                const message = err?.message || String(err);',
-    "                const message = err?.message || String(err);\n                if (requestAbortSignal?.aborted) {\n                    throw new Error('AI file request exceeded the 90 second deadline.');\n                }",
+    `            catch (err) {
+                const message = err?.message || String(err);
+                // Model 404 -> step to next fallback model in chain`,
+    `            catch (err) {
+                const message = err?.message || String(err);
+                if (requestAbortSignal?.aborted) {
+                    throw new Error('AI file request exceeded the 90 second deadline.');
+                }
+                if (
+                    Date.now() - requestStartedAt >= requestTimeoutMs ||
+                    /AbortError|aborted|TimeoutError|timed? out|timeout|ABORT_ERR/i.test(message) ||
+                    err?.name === 'AbortError' ||
+                    err?.name === 'TimeoutError' ||
+                    err?.name === 'APIConnectionTimeoutError' ||
+                    err?.name === 'RequestTimeoutError'
+                ) {
+                    throw new Error('Gemini request timed out (timeout).');
+                }
+                if (/fetch failed|network|ECONN|ENOTFOUND|EAI_AGAIN|socket|connection reset|TLS/i.test(message)) {
+                    throw new Error('Gemini network request failed; check your connection and retry.');
+                }
+                if (/API_KEY_INVALID|INVALID_ARGUMENT|PERMISSION_DENIED|ACCESS_TOKEN_TYPE_UNSUPPORTED|(?:^|\\\\D)(?:401|403)(?:\\\\D|$)/i.test(message)) {
+                    throw new Error('Gemini rejected the API key (invalid, revoked, or unauthorized). Run "antislop config set-key" to replace it.');
+                }
+                // Model 404 -> step to next fallback model in chain`,
     'retry error'
+  );
+  geminiClientJs = replaceRequiredOnce(
+    geminiClientJs,
+    `                if (message.includes('404') && modelIndex + 1 < fallbackChain.length) {
+                    modelIndex++;
+                    this.outputChannel.appendLine(\`Model \${currentModel} unavailable (404). Switching to \${fallbackChain[modelIndex]}.\`);
+                    attempt++;
+                    continue;
+                }`,
+    `                if (message.includes('404')) {
+                    if (modelIndex + 1 < fallbackChain.length) {
+                        modelIndex++;
+                        this.outputChannel.appendLine(\`Model \${currentModel} unavailable (404). Switching to \${fallbackChain[modelIndex]}.\`);
+                        attempt++;
+                        continue;
+                    }
+                    throw new Error('Gemini models unavailable (404): all configured fallbacks returned not found.');
+                }`,
+    'model unavailable handling'
+  );
+  geminiClientJs = replaceRequiredOnce(
+    geminiClientJs,
+    "                if (message.includes('API_KEY_INVALID')) {\n                    throw new Error('Invalid Gemini API key. Reconfigure via \"Anti-Slop: Configure Gemini API Key\".');\n                }",
+    "                if (isRateLimit) {\n                    throw new Error('Gemini quota exhausted or rate limited (429).');\n                }\n                if (isOverloaded) {\n                    throw new Error('Gemini service temporarily unavailable (503).');\n                }",
+    'API quota and service errors'
+  );
+  geminiClientJs = replaceRequiredOnce(
+    geminiClientJs,
+    '                this.outputChannel.appendLine(`Gemini Error: ${message}`);\n                throw err;',
+    "                this.outputChannel.appendLine('Gemini request failed unexpectedly; raw details withheld to protect credentials.');\n                throw new Error('Gemini request failed unexpectedly; raw details withheld to protect credentials.');",
+    'credential-safe request errors'
   );
   fs.writeFileSync(geminiClientJsPath, geminiClientJs, 'utf-8');
 

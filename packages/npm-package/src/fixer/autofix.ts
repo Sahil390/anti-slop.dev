@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { SlopIssue, TextEdit } from '@anti-slop/shared';
 import { executeLocalCommand } from '../validation/runner';
+import { supportsDeterministicAst } from '../ast/parser';
 
 export interface FixApplicationResult {
   filesModified: number;
@@ -100,6 +101,11 @@ export function applyFixesToWorkspace(
       : path.resolve(baseDir, relativeFile);
 
     if (!fs.existsSync(absPath)) continue;
+    if (!supportsDeterministicAst(absPath)) {
+      throw new Error(
+        `Deterministic fixes only support JavaScript/TypeScript source files; refusing to modify "${relativeFile}".`
+      );
+    }
 
     const original = fs.readFileSync(absPath, 'utf-8');
     const { updatedSource, appliedCount } = applyEditsToSource(original, edits);

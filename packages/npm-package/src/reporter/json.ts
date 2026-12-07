@@ -11,6 +11,7 @@ import type {
 import type { AiScanReport } from '../ai';
 import type { CodeValidationReport } from '../validation';
 import type { CliStageSummary } from './hybrid';
+import type { ScanCoverage } from '../analysis/coverage';
 import type {
   ShadowDiagnostic,
   ShadowIncompleteFile,
@@ -24,11 +25,11 @@ export interface JsonScanReport {
   totalFiles: number;
   durationMs: number;
   diffScoped?: boolean;
-  score: SlopScoreBreakdown;
+  score: SlopScoreBreakdown | null;
   metrics: CodebaseMetrics;
   aiAttribution?: AiDebtAttribution;
   maintenanceImpact?: MaintenanceImpact;
-  gateResult?: QualityGateResult;
+  gateResult?: QualityGateResult | null;
   summary: {
     totalIssues: number;
     errors: number;
@@ -44,26 +45,28 @@ export interface JsonScanReport {
   ai?: AiScanReport;
   localSkipped?: boolean;
   stages?: CliStageSummary;
+  coverage?: ScanCoverage;
 }
 
 export function generateJsonReport(
   issues: SlopIssue[],
   totalFiles: number,
   durationMs: number,
-  score: SlopScoreBreakdown,
+  score: SlopScoreBreakdown | null,
   metrics: CodebaseMetrics,
   targetPath: string = '.',
   extras?: {
     diffScoped?: boolean;
     aiAttribution?: AiDebtAttribution;
     maintenanceImpact?: MaintenanceImpact;
-    gateResult?: QualityGateResult;
+    gateResult?: QualityGateResult | null;
     productionAnalysis?: ShadowScanReport;
     validation?: CodeValidationReport;
     shadow?: ShadowScanReport;
     ai?: AiScanReport;
     localSkipped?: boolean;
     stages?: CliStageSummary;
+    coverage?: ScanCoverage;
   }
 ): string {
   const hasIncompleteProduction = Boolean(
@@ -82,7 +85,7 @@ export function generateJsonReport(
     metrics,
     ...(extras?.aiAttribution ? { aiAttribution: extras.aiAttribution } : {}),
     ...(extras?.maintenanceImpact ? { maintenanceImpact: extras.maintenanceImpact } : {}),
-    ...(extras?.gateResult ? { gateResult: extras.gateResult } : {}),
+    ...(extras?.gateResult !== undefined ? { gateResult: extras.gateResult } : {}),
     summary: {
       totalIssues: issues.length,
       errors: issues.filter((i) => i.severity === 'error').length,
@@ -102,6 +105,7 @@ export function generateJsonReport(
     ...(extras?.ai ? { ai: extras.ai } : {}),
     ...(extras?.localSkipped !== undefined ? { localSkipped: extras.localSkipped } : {}),
     ...(extras?.stages ? { stages: extras.stages } : {}),
+    ...(extras?.coverage ? { coverage: extras.coverage } : {}),
   };
 
   return JSON.stringify(payload, null, 2);

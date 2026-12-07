@@ -14,6 +14,7 @@ import {
 import { generateHtmlReport, writeHtmlReport, type HtmlReportInput } from './reporter/html';
 import {
   groupHybridFindings,
+  sumCliStageDurations,
   type CliStageSummary,
   type GroupedHybridReport,
 } from './reporter/hybrid';
@@ -33,13 +34,37 @@ import {
 } from './auth/cli-auth';
 import { logger } from './utils/logger';
 import { promptRefactorApproval, runVerifiedRefactor } from './refactor';
+import {
+  configureGeminiApiKey,
+  GEMINI_API_KEY_URL,
+  getGeminiConfigStatus,
+  removeGeminiApiKey,
+  validateConfiguredGeminiApiKey,
+} from './config/gemini-config';
+import { getConfiguredGeminiCredential } from './config/gemini-credentials';
+import { promptHiddenApiKey } from './config/hidden-prompt';
+import { readPersistentAiConsent } from './ai/consent';
 
 const program = new Command();
+
+async function setGeminiApiKeyInteractively(): Promise<void> {
+  if (isCiEnvironment()) {
+    throw new Error(
+      'Interactive API key setup is disabled in CI. Set GEMINI_API_KEY or GOOGLE_API_KEY in the CI secret store.'
+    );
+  }
+  const key = await promptHiddenApiKey();
+  const validation = await configureGeminiApiKey(key);
+  process.stderr.write('Gemini API key saved to the operating system credential store.\n');
+  if (validation.error) {
+    process.stderr.write(`Gemini API key warning: ${validation.error}\n`);
+  }
+}
 
 program
   .name('antislop')
   .description('The code quality infrastructure layer for AI-generated software')
-  .version('0.3.0');
+  .version('0.3.1');
 
 interface PipelineOutputOptions {
   format?: string;
@@ -66,13 +91,16 @@ function buildCliHtmlContent(
   opts: PipelineOutputOptions,
   groupedReport?: GroupedHybridReport
 ): string {
-  const aiMs = result.ai?.durationMs ?? 0;
   const compileMs = opts.stages?.compile.durationMs ?? result.validation?.durationMs ?? 0;
-  const localMs = opts.localSkipped ? 0 : result.totalDurationMs;
+  const localMs = opts.stages?.local.durationMs ?? result.totalDurationMs;
+  const aiMs = opts.stages?.ai.durationMs ?? result.ai?.durationMs ?? 0;
+  const durationMs = opts.stages
+    ? sumCliStageDurations(opts.stages)
+    : result.totalDurationMs + aiMs;
   const htmlInput: HtmlReportInput = {
     targetPath,
     totalFiles: result.totalProcessedFiles,
-    durationMs: compileMs + localMs + aiMs,
+    durationMs,
     compileDurationMs: compileMs,
     localDurationMs: localMs,
     aiDurationMs: aiMs,
@@ -88,6 +116,7 @@ function buildCliHtmlContent(
     ai: result.ai,
     aiFallbackWarning: opts.aiFallbackWarning,
     groupedReport,
+    coverage: result.coverage,
   };
   return generateHtmlReport(htmlInput);
 }
@@ -98,6 +127,9 @@ async function handlePipelineOutputs(
   opts: PipelineOutputOptions
 ) {
   const format = (opts.format || 'terminal') as OutputFormat | 'html';
+  const totalDurationMs = opts.stages
+    ? sumCliStageDurations(opts.stages)
+    : result.totalDurationMs + (result.ai?.durationMs ?? 0);
   const groupedReport = result.ai
     ? groupHybridFindings(result.issues, result.ai.findings, { targetPath })
     : undefined;
@@ -127,7 +159,7 @@ async function handlePipelineOutputs(
     const jsonString = generateJsonReport(
       result.issues,
       result.totalProcessedFiles,
-      result.totalDurationMs,
+      totalDurationMs,
       result.score,
       result.metrics,
       targetPath,
@@ -142,6 +174,7 @@ async function handlePipelineOutputs(
         ...(result.ai ? { ai: result.ai } : {}),
         ...(opts.localSkipped !== undefined ? { localSkipped: opts.localSkipped } : {}),
         ...(opts.stages ? { stages: opts.stages } : {}),
+        coverage: result.coverage,
       }
     );
 
@@ -160,36 +193,57 @@ async function handlePipelineOutputs(
       const sarifPath = writeSarifReport(result.issues, opts.output || 'antislop.sarif');
       logger.success(`SARIF report written to ${sarifPath}`);
     } else if (format === 'github-pr') {
-      const commentBody = generateGithubPrComment({
-        score: result.score,
-        metrics: result.metrics,
-        issues: result.issues,
-        aiAttribution: result.aiAttribution,
-        maintenanceImpact: result.maintenanceImpact,
-        gateResult: result.gateResult,
-        totalFiles: result.totalProcessedFiles,
-        durationMs: result.totalDurationMs,
-        diffScoped: result.diffScoped,
-      });
-      if (opts.output) {
-        const p = writeMarkdownReport(
-          result.issues,
-          opts.output,
-          result.totalProcessedFiles,
-          result.totalDurationMs,
-          result.score,
-          result.metrics
+      if (!result.score || !result.gateResult) {
+        logger.warn(
+          'GitHub PR score/comment unavailable: no eligible JavaScript/TypeScript AST files were analyzed.'
         );
-        logger.success(`Report written to ${p}`);
+        if (opts.output) {
+          const reportPath = writeMarkdownReport(
+            result.issues,
+            opts.output,
+            result.totalProcessedFiles,
+            result.totalDurationMs,
+            undefined,
+            result.metrics
+          );
+          logger.success(`Report written to ${reportPath}`);
+        } else {
+          console.log(
+            `Deterministic analysis unavailable. Coverage: ${result.coverage.locallyAnalyzedFiles} local, ${result.coverage.localUnsupportedFiles} unsupported, ${result.coverage.localFailedFiles} failed of ${result.coverage.discoveredFiles} discovered.`
+          );
+        }
       } else {
-        console.log(commentBody);
+        const commentBody = generateGithubPrComment({
+          score: result.score,
+          metrics: result.metrics,
+          issues: result.issues,
+          aiAttribution: result.aiAttribution,
+          maintenanceImpact: result.maintenanceImpact,
+          gateResult: result.gateResult,
+          totalFiles: result.totalProcessedFiles,
+          durationMs: result.totalDurationMs,
+          diffScoped: result.diffScoped,
+        });
+        if (opts.output) {
+          const p = writeMarkdownReport(
+            result.issues,
+            opts.output,
+            result.totalProcessedFiles,
+            result.totalDurationMs,
+            result.score,
+            result.metrics
+          );
+          logger.success(`Report written to ${p}`);
+        } else {
+          console.log(commentBody);
+        }
       }
     } else {
       renderTerminalReport(
         result.issues,
         result.totalProcessedFiles,
         result.totalDurationMs,
-        result.score,
+        result.score ?? undefined,
         result.metrics,
         {
           targetPath,
@@ -198,6 +252,7 @@ async function handlePipelineOutputs(
           ...(opts.localSkipped !== undefined ? { localSkipped: opts.localSkipped } : {}),
           ...(opts.stages ? { stages: opts.stages } : {}),
           ...(result.ai?.coverage ? { aiCoverage: result.ai.coverage } : {}),
+          coverage: result.coverage,
         }
       );
 
@@ -232,7 +287,7 @@ async function handlePipelineOutputs(
           outputPath,
           result.totalProcessedFiles,
           result.totalDurationMs,
-          result.score,
+          result.score ?? undefined,
           result.metrics
         );
         logger.success(`Report written to ${reportPath}`);
@@ -255,7 +310,11 @@ async function handlePipelineOutputs(
         (process.env.GITHUB_PR_NUMBER ? parseInt(process.env.GITHUB_PR_NUMBER, 10) : undefined);
       const token = opts.githubToken || process.env.GITHUB_TOKEN;
 
-      if (!repo || !prNumber || !token) {
+      if (!result.score || !result.gateResult) {
+        logger.warn(
+          'Skipping GitHub PR comment: deterministic score and quality gate are unavailable without JavaScript/TypeScript AST results.'
+        );
+      } else if (!repo || !prNumber || !token) {
         logger.warn(
           'Skipping PR comment upload: require --repo (or GITHUB_REPOSITORY), --pr (or GITHUB_PR_NUMBER), and --github-token (or GITHUB_TOKEN).'
         );
@@ -306,8 +365,10 @@ program
           'Refactor verification requires separate --authorize-validation permission.'
         );
       }
+      const credential = await getConfiguredGeminiCredential();
       const report = await runVerifiedRefactor(filePath, {
         consent: Boolean(options.aiConsent),
+        apiKey: credential.key,
         model: options.aiModel,
         apply: Boolean(options.apply),
         validate: Boolean(options.validate),
@@ -396,6 +457,22 @@ program
   .option('--verbose', 'Show detailed diagnostic timings and worker logs', false)
   .action(async (targetPath = '.', options) => {
     try {
+      let aiApiKey: string | undefined;
+      const skipAi = Array.isArray(options.skip) && options.skip.some((stage: string) => /(?:^|[+,])\s*ai\s*(?:$|[+,])/i.test(stage));
+      const aiMayRun =
+        Boolean(options.ai || options.aiConsent || options.saveAiConsent) ||
+        readPersistentAiConsent().consented ||
+        (!isCiEnvironment() && Boolean(process.stdin.isTTY && process.stdout.isTTY));
+      if (!options.offline && !options.dryRun && !skipAi && aiMayRun) {
+        try {
+          aiApiKey = (await getConfiguredGeminiCredential()).key;
+        } catch (error) {
+          if (options.ai) throw error;
+          logger.warn(
+            `${error instanceof Error ? error.message : String(error)} AI credentials could not be loaded; continuing with local analysis.`
+          );
+        }
+      }
       const uploadUrl =
         typeof options.upload === 'string' ? options.upload : options.dashboardUrl;
       const requestedFormat = (options.format || 'terminal') as OutputFormat | 'html';
@@ -424,6 +501,7 @@ program
         validateCommands: options.validateCmd,
         validateTimeoutMs: options.validateTimeout,
         ai: Boolean(options.ai),
+        aiApiKey,
         aiConsent: Boolean(options.aiConsent),
         saveAiConsent: Boolean(options.saveAiConsent),
         revokeAiConsent: Boolean(options.revokeAiConsent),
@@ -503,7 +581,12 @@ program
         autoHtml: false,
       });
 
-      if (options.enforceGate && !result.gateResult.passed) {
+      if (options.enforceGate && !result.gateResult) {
+        logger.error(
+          'Quality gate unavailable: no eligible JavaScript/TypeScript AST files were analyzed.'
+        );
+        process.exit(1);
+      } else if (options.enforceGate && !result.gateResult?.passed) {
         logger.error('Quality gate BLOCKED this PR.');
         process.exit(1);
       }
@@ -555,6 +638,13 @@ program
         token: options.token,
         project: options.project,
       });
+
+      if (!result.gateResult) {
+        logger.error(
+          'Quality gate unavailable: no eligible JavaScript/TypeScript AST files were analyzed.'
+        );
+        process.exit(1);
+      }
 
       for (const check of result.gateResult.checks) {
         const prefix = check.passed ? 'PASS' : 'FAIL';
@@ -640,6 +730,79 @@ authCommand
     } catch (err: any) {
       logger.error(err?.message || 'Logout failed');
       process.exit(1);
+    }
+  });
+
+const configCommand = program
+  .command('config')
+  .description('Configure Gemini AI credentials');
+
+configCommand
+  .command('set-key')
+  .description('Securely save a Gemini API key to the operating system credential store')
+  .action(async () => {
+    try {
+      await setGeminiApiKeyInteractively();
+    } catch (err: unknown) {
+      logger.error(err instanceof Error ? err.message : String(err));
+      process.exitCode = 1;
+    }
+  });
+
+configCommand
+  .command('status')
+  .description('Show Gemini API key configuration without revealing the key')
+  .action(async () => {
+    try {
+      const status = await getGeminiConfigStatus();
+      process.stdout.write(
+        `Gemini API key: ${status.configured ? `configured (${status.source})` : 'not configured'}\n` +
+          `Model: ${status.model}\n`
+      );
+      if (!status.configured) {
+        process.stdout.write(
+          `Create a key at ${GEMINI_API_KEY_URL}, then run "antislop config set-key" or set GEMINI_API_KEY for CI.\n`
+        );
+      }
+    } catch (err: unknown) {
+      logger.error(err instanceof Error ? err.message : String(err));
+      process.exitCode = 1;
+    }
+  });
+
+configCommand
+  .command('test-key')
+  .description('Validate the configured Gemini API key using the existing model fallback chain')
+  .action(async () => {
+    try {
+      const result = await validateConfiguredGeminiApiKey();
+      if (!result.valid) {
+        logger.error(result.error ?? 'Gemini API key validation failed.');
+        process.exitCode = 1;
+        return;
+      }
+      process.stdout.write('Gemini API key is valid.\n');
+      if (result.error) {
+        process.stderr.write(`${result.error}\n`);
+      }
+    } catch (err: unknown) {
+      logger.error(err instanceof Error ? err.message : String(err));
+      process.exitCode = 1;
+    }
+  });
+
+configCommand
+  .command('remove-key')
+  .description('Remove the saved Gemini API key from the operating system credential store')
+  .action(async () => {
+    try {
+      await removeGeminiApiKey();
+      process.stdout.write(
+        'Saved Gemini API key removed. Environment variables are unchanged.\n'
+      );
+    } catch (err: unknown) {
+      logger.error(err instanceof Error ? err.message : String(err));
+      process.exitCode = 1;
     }
   });
 
